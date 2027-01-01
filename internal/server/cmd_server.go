@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Luppole/MiniRedis/internal/glob"
 )
 
 var serverCommands = []command{
@@ -14,6 +16,8 @@ var serverCommands = []command{
 	{"flushall", -1, write, flush},
 	{"time", 1, 0, serverTime},
 	{"info", -1, 0, info},
+	{"config", -2, 0, config},
+	{"command", -1, 0, commandInfo},
 }
 
 func flush(c *conn, args []string) {
@@ -92,4 +96,60 @@ func info(c *conn, args []string) {
 		parts = append(parts, b.String())
 	}
 	c.w.Bulk(strings.Join(parts, "\r\n"))
+}
+
+// config lets tools read the few settings that exist here. Settings are chosen
+// when the server starts and cannot be changed later.
+func config(c *conn, args []string) {
+	if !strings.EqualFold(args[1], "get") || len(args) < 3 {
+		unknownSubcommand(c, args)
+		return
+	}
+	settings := [][2]string{
+		{"appendonly", "no"},
+		{"databases", "1"},
+		{"maxclients", strconv.Itoa(c.srv.cfg.MaxClients)},
+		{"save", ""},
+	}
+	var found [][2]string
+	for _, setting := range settings {
+		for _, pattern := range args[2:] {
+			if glob.Match(strings.ToLower(pattern), setting[0]) {
+				found = append(found, setting)
+				break
+			}
+		}
+	}
+	c.w.Map(len(found))
+	for _, setting := range found {
+		c.w.Bulk(setting[0])
+		c.w.Bulk(setting[1])
+	}
+}
+
+// commandInfo supports COMMAND COUNT and COMMAND LIST. redis-cli also asks for
+// COMMAND DOCS when it starts, and accepts an empty answer.
+func commandInfo(c *conn, args []string) {
+	sub := ""
+	if len(args) > 1 {
+		sub = strings.ToLower(args[1])
+	}
+	var names []string
+	for name, cmd := range commands {
+		if name == cmd.name {
+			names = append(names, name)
+		}
+	}
+	switch sub {
+	case "count":
+		c.w.Int(int64(len(names)))
+	case "list":
+		c.w.Bulks(names)
+	case "docs":
+		c.w.Map(0)
+	case "", "info":
+		c.w.Array(0)
+	default:
+		unknownSubcommand(c, args)
+	}
 }
