@@ -29,6 +29,7 @@ var stringCommands = []command{
 	{"decr", 2, write, func(c *conn, args []string) { increment(c, args[1], -1) }},
 	{"incrby", 3, write, incrBy},
 	{"decrby", 3, write, decrBy},
+	{"incrbyfloat", 3, write, incrByFloat},
 }
 
 // setValue replaces a key of any type with a string that does not expire.
@@ -370,4 +371,33 @@ func increment(c *conn, key string, by int64) {
 	c.srv.db.set(key, strconv.FormatInt(n, 10))
 	c.srv.touch(key)
 	c.w.Int(n)
+}
+
+func incrByFloat(c *conn, args []string) {
+	key := args[1]
+	value, exists, ok := lookupString(c, key)
+	if !ok {
+		return
+	}
+	f := 0.0
+	if exists {
+		if f, ok = floatArg(c, value); !ok {
+			return
+		}
+	}
+	by, ok := floatArg(c, args[2])
+	if !ok {
+		return
+	}
+	f += by
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		c.w.Error(errNaN)
+		return
+	}
+	// Log the result, so that replaying the log cannot round differently.
+	result := strconv.FormatFloat(f, 'f', -1, 64)
+	c.srv.db.set(key, result)
+	c.srv.touch(key)
+	c.srv.logInstead("SET", key, result, "KEEPTTL")
+	c.w.Bulk(result)
 }
