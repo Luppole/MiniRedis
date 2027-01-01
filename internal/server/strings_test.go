@@ -32,3 +32,13 @@ func TestCounters(t *testing.T) {
 	c.expect("SET n 007", "OK")
 	c.expectError("INCR n", "ERR value is not an integer")
 }
+
+func TestKeepTTL(t *testing.T) {
+	c := connect(t)
+	c.expect("SETEX a 100 1", "OK")
+	c.expect("INCR a", 2)
+	c.expect("SET a 3 KEEPTTL", "OK")
+	c.expect("TTL a", 100)
+	c.expect("GETEX a PERSIST", "3")
+	c.expect("TTL a", -1)
+}
