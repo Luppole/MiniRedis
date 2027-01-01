@@ -170,6 +170,8 @@ func clone(value any) any {
 		return l
 	case *hash:
 		return cloneDict(v)
+	case *set:
+		return cloneDict(v)
 	}
 	return value // strings cannot be modified
 }
