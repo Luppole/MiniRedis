@@ -18,6 +18,11 @@ var keyCommands = []command{
 	{"rename", 3, write, rename},
 	{"renamenx", 3, write, renameNX},
 	{"copy", -3, write, copyKey},
+	{"expire", -3, write, expireCommand(1000, false)},
+	{"pexpire", -3, write, expireCommand(1, false)},
+	{"expireat", -3, write, expireCommand(1000, true)},
+	{"pexpireat", -3, write, expireCommand(1, true)},
+	{"persist", 2, write, persist},
 }
 
 func del(c *conn, args []string) {
@@ -147,4 +152,64 @@ func copyKey(c *conn, args []string) {
 	}
 	c.srv.touch(to)
 	c.w.Int(1)
+}
+
+func expireCommand(unit int64, absolute bool) func(*conn, []string) {
+	return func(c *conn, args []string) {
+		key := args[1]
+		n, ok := intArg(c, args[2])
+		if !ok {
+			return
+		}
+		var nx, xx, gt, lt bool
+		for _, option := range args[3:] {
+			switch strings.ToLower(option) {
+			case "nx":
+				nx = true
+			case "xx":
+				xx = true
+			case "gt":
+				gt = true
+			case "lt":
+				lt = true
+			default:
+				c.w.Error("ERR Unsupported option " + clean(option))
+				return
+			}
+		}
+		if nx && (xx || gt || lt) {
+			c.w.Error("ERR NX and XX, GT or LT options at the same time are not compatible")
+			return
+		}
+		if gt && lt {
+			c.w.Error("ERR GT and LT options at the same time are not compatible")
+			return
+		}
+		at, ok := c.expiryTime(n, unit, absolute)
+		if !ok {
+			c.w.Error("ERR invalid expire time in '" + strings.ToLower(args[0]) + "' command")
+			return
+		}
+		if c.srv.db.get(key) == nil {
+			c.w.Int(0)
+			return
+		}
+		// A key without an expiry counts as one that expires infinitely late.
+		current, has := c.srv.db.expires.Get(key)
+		if nx && has || xx && !has || gt && (!has || at <= current) || lt && has && at >= current {
+			c.w.Int(0)
+			return
+		}
+		c.srv.setExpiry(key, at)
+		c.w.Int(1)
+	}
+}
+
+func persist(c *conn, args []string) {
+	key := args[1]
+	removed := c.srv.db.get(key) != nil && c.srv.db.expires.Delete(key)
+	if removed {
+		c.srv.touch(key)
+	}
+	c.w.Bool(removed)
 }
