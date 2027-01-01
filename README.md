@@ -19,7 +19,7 @@ $ redis-cli
 ```
 
 - **More than 130 commands** for strings, lists, hashes, sets and sorted sets, with expiry, transactions, pub/sub and blocking queues.
-- **Tested against the real thing.** Random commands go to MiniRedis and to a Redis server, and every reply has to match.
+- **Tested against the real thing.** Random commands go to MiniRedis and to a Redis server, and every reply has to match. It passes with Redis 7.0 and 8.0.
 - **Data survives crashes.** Changes go to an append-only file, which a real Redis server can load too.
 - **Fast.** It keeps up with Redis on most commands. Sorted sets are the exception. See the [benchmarks](#benchmarks).
 
@@ -110,6 +110,7 @@ Run `scripts/benchmark.py` to measure it on your machine.
 
 - There is one database, and no replication, clustering, Lua scripts, streams or eviction.
 - Compacting the file pauses the server while it copies the data, for about 0.4 seconds with a million small keys. Redis avoids this with `fork`, which Go programs cannot use.
+- A few corner cases are left out of the comparison, because Redis itself is not consistent in them. An example is `ZINTERSTORE` with a weight of zero and an infinite score. The [test](internal/server/compat_test.go) explains each one.
 - `INCRBYFLOAT` calculates with 64 bits, and Redis with 80, so the last digits can differ.
 
 ## Tests
