@@ -22,10 +22,14 @@ type (
 //
 // An expired key is removed when it is next used, or by expireSome.
 type keyspace struct {
-	values   *dict.Dict[any]
-	expires  *dict.Dict[int64]
-	now      int64
-	onExpire func(key string)
+	values  *dict.Dict[any]
+	expires *dict.Dict[int64]
+	now     int64
+
+	// keepExpired is set while the log is loaded. The log says explicitly when
+	// a key was removed, and the commands before that still saw it.
+	keepExpired bool
+	onExpire    func(key string)
 }
 
 func newKeyspace(onExpire func(string)) *keyspace {
@@ -55,7 +59,7 @@ func (k *keyspace) get(key string) any {
 
 func (k *keyspace) expireIfDue(key string) bool {
 	at, ok := k.expires.Get(key)
-	if !ok || at > k.now {
+	if !ok || at > k.now || k.keepExpired {
 		return false
 	}
 	k.delete(key)
@@ -157,7 +161,7 @@ func (c *conn) expiryTime(n, unit int64, absolute bool) (int64, bool) {
 
 // setExpiry makes an existing key expire, and logs the time at which it does.
 func (s *Server) setExpiry(key string, at int64) {
-	if at <= s.db.now {
+	if at <= s.db.now && !s.loading {
 		s.db.delete(key)
 		s.logInstead("DEL", key)
 	} else {

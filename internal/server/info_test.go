@@ -17,5 +17,5 @@ func TestInfo(t *testing.T) {
 	if info, _ := c.do("INFO", "keyspace").(string); strings.Contains(info, "# Server") {
 		t.Errorf("INFO keyspace has too much:\n%s", info)
 	}
-	c.expect("CONFIG GET append*", array("appendonly", "no"))
+	c.expect("CONFIG GET append*", array("appendfsync", "everysec", "appendonly", "no"))
 }

@@ -10,6 +10,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/Luppole/MiniRedis/internal/aof"
 )
 
 // Version is the version of MiniRedis.
@@ -19,11 +21,18 @@ const Version = "1.0.0"
 // use to decide what they can send.
 const compatVersion = "7.0.0"
 
-// Config holds the settings of a Server. The zero value asks for no password, and allows any number of clients.
+// Config holds the settings of a Server. The zero value keeps data in memory
+// only, asks for no password, and allows any number of clients.
 type Config struct {
-	Password   string // required from clients unless empty
-	MaxClients int    // connections beyond this are refused, unless zero
+	AOFPath    string     // where to save the data, or empty to not save it
+	Fsync      aof.Policy // when to sync it, EverySec by default
+	Password   string     // required from clients unless empty
+	MaxClients int        // connections beyond this are refused, unless zero
 	Logger     *slog.Logger
+
+	// RewriteMinSize is the size the log must reach before it is compacted
+	// automatically. The default is 64 MB.
+	RewriteMinSize int64
 }
 
 // Server is a database that serves clients over the Redis protocol.
@@ -35,12 +44,15 @@ type Server struct {
 	cfg     Config
 	log     *slog.Logger
 	started time.Time
+	loader  *conn // runs the commands from the log
 
-	wg   sync.WaitGroup // clients and background work
+	wg   sync.WaitGroup // clients, background work and rewrites
 	stop chan struct{}
 
 	mu       sync.Mutex // guards everything below
 	db       *keyspace
+	aof      *aof.Log // nil if the data is not saved
+	loading  bool
 	listener net.Listener
 	closed   bool
 	conns    map[*conn]struct{}
@@ -63,10 +75,16 @@ type Server struct {
 	}
 }
 
-// New creates a Server with an empty database.
+// New creates a Server and loads the data saved at cfg.AOFPath.
 func New(cfg Config) (*Server, error) {
+	if cfg.Fsync == "" {
+		cfg.Fsync = aof.EverySec
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	if cfg.RewriteMinSize == 0 {
+		cfg.RewriteMinSize = 64 << 20
 	}
 	s := &Server{
 		cfg:      cfg,
@@ -79,7 +97,11 @@ func New(cfg Config) (*Server, error) {
 		watchers: make(map[string]map[*conn]struct{}),
 		blocked:  make(map[string][]*waiter),
 	}
+	s.loader = &conn{srv: s, authenticated: true}
 	s.db = newKeyspace(s.keyExpired)
+	if err := s.load(); err != nil {
+		return nil, err
+	}
 	s.wg.Go(s.background)
 	return s, nil
 }
@@ -136,7 +158,7 @@ func (s *Server) accept(nc net.Conn) {
 	s.wg.Go(c.serve)
 }
 
-// Close disconnects every client.
+// Close disconnects every client, and saves and closes the log.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -154,12 +176,16 @@ func (s *Server) Close() error {
 	s.mu.Unlock()
 
 	s.wg.Wait()
+	if s.aof != nil {
+		return s.aof.Close()
+	}
 	return nil
 }
 
 // ListenAndServe serves on a TCP address until the context is cancelled.
 //
-// The address is claimed before anything else is set up.
+// The address is claimed before the data is loaded. Starting a second server by
+// mistake therefore fails before it can touch the log of the first one.
 func ListenAndServe(ctx context.Context, addr string, cfg Config) error {
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
@@ -218,6 +244,8 @@ func (s *Server) check(c *conn, args []string) (cmd *command, problem string) {
 		return nil, "ERR Command not allowed inside a transaction"
 	case !c.w.RESP3 && c.subscriptions() > 0 && !cmd.has(whileSubscribed):
 		return nil, fmt.Sprintf("ERR Can't execute '%s': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context", cmd.name)
+	case cmd.has(write) && s.aof != nil && s.aof.Failed():
+		return nil, "MISCONF Errors writing to the AOF file, commands that may modify the data set are disabled"
 	}
 	return cmd, ""
 }
@@ -253,11 +281,14 @@ func (s *Server) logInstead(args ...string) {
 }
 
 func (s *Server) logCommand(args ...string) {
+	if s.aof == nil || s.loading {
+		return
+	}
 	if s.inExec && !s.multiLogged {
 		s.multiLogged = true
-		// TODO: log MULTI
+		s.aof.Append("MULTI")
 	}
-	_ = args // TODO: write it to a file
+	s.aof.Append(args...)
 }
 
 // keyExpired runs after an expired key was removed. The removal is logged, so
@@ -270,7 +301,7 @@ func (s *Server) keyExpired(key string) {
 	s.logCommand("DEL", key)
 }
 
-// background expires keys that nobody asks for.
+// background expires keys that nobody asks for, and compacts the log.
 func (s *Server) background() {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -287,5 +318,6 @@ func (s *Server) background() {
 			more = s.db.expireSome()
 			s.mu.Unlock()
 		}
+		s.rewriteIfNeeded()
 	}
 }
