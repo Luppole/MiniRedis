@@ -16,6 +16,8 @@ var zsetCommands = []command{
 	{"zcard", 2, 0, zcard},
 	{"zrank", 3, 0, zrankCommand(false)},
 	{"zrevrank", 3, 0, zrankCommand(true)},
+	{"zcount", 4, 0, zcountCommand(scoreInterval, errScoreRange)},
+	{"zlexcount", 4, 0, zcountCommand(lexInterval, errLexRange)},
 }
 
 // zsetFor returns the sorted set at a key and creates it if necessary. The
@@ -224,5 +226,21 @@ func zrankCommand(reverse bool) func(*conn, []string) {
 			rank = z.size() - 1 - rank
 		}
 		c.w.Int(int64(rank))
+	}
+}
+
+type parseInterval func(low, high string) (interval, bool)
+
+func zcountCommand(parse parseInterval, problem string) func(*conn, []string) {
+	return func(c *conn, args []string) {
+		in, ok := parse(args[2], args[3])
+		if !ok {
+			c.w.Error(problem)
+			return
+		}
+		if z, ok := lookup[*zset](c, args[1]); ok {
+			from, to := z.ranks(in)
+			c.w.Int(int64(to - from))
+		}
 	}
 }
