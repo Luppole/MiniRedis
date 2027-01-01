@@ -11,6 +11,9 @@ var connectionCommands = []command{
 	{"echo", 2, 0, func(c *conn, args []string) { c.w.Bulk(args[1]) }},
 	{"auth", -2, beforeAuth, auth},
 	{"hello", -1, beforeAuth, hello},
+	{"select", 2, 0, selectDB},
+	{"client", -2, 0, client},
+	{"reset", 1, beforeAuth, reset},
 	{"quit", -1, beforeAuth, quit},
 }
 
@@ -130,6 +133,18 @@ func (c *conn) protocol() int64 {
 	return 2
 }
 
+func selectDB(c *conn, args []string) {
+	n, ok := intArg(c, args[1])
+	if !ok {
+		return
+	}
+	if n != 0 {
+		c.w.Error("ERR DB index is out of range")
+		return
+	}
+	c.w.Simple("OK")
+}
+
 func client(c *conn, args []string) {
 	switch sub := strings.ToLower(args[1]); {
 	case sub == "id" && len(args) == 2:
@@ -170,6 +185,14 @@ func (c *conn) setName(name string) bool {
 	}
 	c.name = name
 	return true
+}
+
+// reset returns the connection to the state of a new one.
+func reset(c *conn, _ []string) {
+	c.name = ""
+	c.authenticated = c.srv.cfg.Password == ""
+	c.w.RESP3 = false
+	c.w.Simple("RESET")
 }
 
 func quit(c *conn, _ []string) {
