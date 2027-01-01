@@ -1,6 +1,9 @@
 package server
 
 import (
+	"math"
+	"strconv"
+
 	"github.com/Luppole/MiniRedis/internal/dict"
 )
 
@@ -17,6 +20,8 @@ var hashCommands = []command{
 	{"hexists", 3, 0, hexists},
 	{"hstrlen", 3, 0, hstrlen},
 	{"hdel", -3, write, hdel},
+	{"hincrby", 4, write, hincrBy},
+	{"hincrbyfloat", 4, write, hincrByFloat},
 }
 
 // hashFor returns the hash at a key and creates it if necessary. The caller
@@ -155,4 +160,63 @@ func hdel(c *conn, args []string) {
 		c.srv.shrunk(args[1], h.Len())
 	}
 	c.w.Int(deleted)
+}
+
+func hincrBy(c *conn, args []string) {
+	by, ok := intArg(c, args[3])
+	if !ok {
+		return
+	}
+	h, ok := lookup[*hash](c, args[1])
+	if !ok {
+		return
+	}
+	n := int64(0)
+	if value, exists := h.Get(args[2]); exists {
+		if n, ok = parseInt(value); !ok {
+			c.w.Error("ERR hash value is not an integer")
+			return
+		}
+	}
+	if n, ok = addInt(n, by); !ok {
+		c.w.Error(errOverflow)
+		return
+	}
+	h, _ = hashFor(c, args[1])
+	h.Set(args[2], strconv.FormatInt(n, 10))
+	c.srv.touch(args[1])
+	c.w.Int(n)
+}
+
+func hincrByFloat(c *conn, args []string) {
+	by, ok := floatArg(c, args[3])
+	if !ok {
+		return
+	}
+	if math.IsInf(by, 0) {
+		c.w.Error("ERR value is NaN or Infinity")
+		return
+	}
+	h, ok := lookup[*hash](c, args[1])
+	if !ok {
+		return
+	}
+	f := 0.0
+	if value, exists := h.Get(args[2]); exists {
+		if f, ok = parseFloat(value); !ok {
+			c.w.Error("ERR hash value is not a float")
+			return
+		}
+	}
+	f += by
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		c.w.Error(errNaN)
+		return
+	}
+	result := strconv.FormatFloat(f, 'f', -1, 64)
+	h, _ = hashFor(c, args[1])
+	h.Set(args[2], result)
+	c.srv.touch(args[1])
+	c.srv.logInstead("HSET", args[1], args[2], result)
+	c.w.Bulk(result)
 }
