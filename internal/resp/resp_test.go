@@ -117,3 +117,20 @@ func TestFormatFloat(t *testing.T) {
 		}
 	}
 }
+
+// Whatever the input is, the reader must not crash, and what it accepts must
+// survive being written and read again.
+func FuzzReadCommand(f *testing.F) {
+	f.Add("*2\r\n$3\r\nGET\r\n$1\r\na\r\n")
+	f.Add("SET \"a b\" 'c'\r\n")
+	f.Fuzz(func(t *testing.T, input string) {
+		args, err := NewReader(strings.NewReader(input)).ReadCommand()
+		if err != nil || len(args) == 0 {
+			return
+		}
+		again, err := NewReader(strings.NewReader(string(AppendCommand(nil, args...)))).ReadCommand()
+		if err != nil || !reflect.DeepEqual(args, again) {
+			t.Errorf("%q became %q, %v", args, again, err)
+		}
+	})
+}
