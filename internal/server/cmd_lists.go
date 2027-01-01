@@ -14,6 +14,8 @@ var listCommands = []command{
 	{"lindex", 3, 0, lindex},
 	{"lset", 4, write, lset},
 	{"linsert", 5, write, linsert},
+	{"lrem", 4, write, lrem},
+	{"ltrim", 4, write, ltrim},
 }
 
 func push(l *list, value string, front bool) {
@@ -205,4 +207,65 @@ func linsert(c *conn, args []string) {
 		return
 	}
 	c.w.Int(-1)
+}
+
+// lrem removes the first count occurrences of a value, the last ones if count
+// is negative, or all of them if it is zero.
+func lrem(c *conn, args []string) {
+	count, ok := intArg(c, args[2])
+	if !ok {
+		return
+	}
+	l, ok := lookup[*list](c, args[1])
+	if !ok {
+		return
+	}
+	total := int64(0)
+	for i := range l.Len() {
+		if l.At(i) == args[3] {
+			total++
+		}
+	}
+	first, last := int64(0), total // which occurrences to remove
+	if count > 0 {
+		last = min(count, total)
+	} else if count < 0 && count > -total {
+		first = total + count
+	}
+	if first == last {
+		c.w.Int(0)
+		return
+	}
+	seen := int64(0)
+	l.Filter(func(value string) bool {
+		if value != args[3] {
+			return true
+		}
+		seen++
+		return seen <= first || seen > last
+	})
+	c.srv.shrunk(args[1], l.Len())
+	c.w.Int(last - first)
+}
+
+func ltrim(c *conn, args []string) {
+	start, stop, ok := rangeArgs(c, args[2:])
+	if !ok {
+		return
+	}
+	l, ok := lookup[*list](c, args[1])
+	if !ok {
+		return
+	}
+	if l != nil {
+		from, to := span(start, stop, l.Len())
+		for range l.Len() - to {
+			l.PopBack()
+		}
+		for range from {
+			l.PopFront()
+		}
+		c.srv.shrunk(args[1], l.Len())
+	}
+	c.w.Simple("OK")
 }
