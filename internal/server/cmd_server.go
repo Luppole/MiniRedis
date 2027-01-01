@@ -68,6 +68,7 @@ func info(c *conn, args []string) {
 			{"used_memory", mem.HeapAlloc},
 			{"used_memory_rss", mem.Sys},
 		}},
+		{"Persistence", s.persistenceInfo()},
 		{"Stats", [][2]any{
 			{"total_connections_received", s.stats.connections},
 			{"total_commands_processed", s.stats.commands},
@@ -113,8 +114,13 @@ func config(c *conn, args []string) {
 		unknownSubcommand(c, args)
 		return
 	}
+	appendOnly := "no"
+	if c.srv.aof != nil {
+		appendOnly = "yes"
+	}
 	settings := [][2]string{
-		{"appendonly", "no"},
+		{"appendfsync", string(c.srv.cfg.Fsync)},
+		{"appendonly", appendOnly},
 		{"databases", "1"},
 		{"maxclients", strconv.Itoa(c.srv.cfg.MaxClients)},
 		{"save", ""},

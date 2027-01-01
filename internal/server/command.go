@@ -53,6 +53,7 @@ func init() {
 		blockingCommands,
 		transactionCommands,
 		pubsubCommands,
+		persistenceCommands,
 	} {
 		for _, cmd := range group {
 			commands[cmd.name] = &cmd

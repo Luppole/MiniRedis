@@ -81,7 +81,7 @@ func (c *conn) serve() {
 
 // readBatch waits for a command, and then takes the ones that have already
 // arrived after it. Running those together is what makes pipelines fast: they
-// share one turn at the lock and one reply packet.
+// share one turn at the lock, one write to the log and one reply packet.
 func (c *conn) readBatch(batch [][]string) ([][]string, error) {
 	if c.peeked != nil {
 		<-c.peeked // the reader is free again once there is input
@@ -119,8 +119,14 @@ func (c *conn) runBatch(batch [][]string) (int, *waiter) {
 	return len(batch), nil
 }
 
-// flush sends the replies.
+// flush sends the replies, after making sure that the commands they answer are
+// in the log.
 func (c *conn) flush() error {
+	if log := c.srv.aof; log != nil {
+		if err := log.Commit(log.Position()); err != nil {
+			return err // closing the connection is better than a false OK
+		}
+	}
 	c.out.queue(c.w.Bytes())
 	c.w.Reset()
 	return c.out.drain()
