@@ -27,6 +27,8 @@ var zsetCommands = []command{
 	{"zremrangebyrank", 4, write, zremRangeByRank},
 	{"zremrangebyscore", 4, write, zremRangeCommand(scoreInterval, errScoreRange)},
 	{"zremrangebylex", 4, write, zremRangeCommand(lexInterval, errLexRange)},
+	{"zpopmin", -2, write, zpopCommand(false)},
+	{"zpopmax", -2, write, zpopCommand(true)},
 }
 
 // zsetFor returns the sorted set at a key and creates it if necessary. The
@@ -459,5 +461,41 @@ func zremRangeCommand(parse parseInterval, problem string) func(*conn, []string)
 			from, to := z.ranks(in)
 			c.w.Int(int64(c.srv.removeRanks(args[1], z, from, to)))
 		}
+	}
+}
+
+func zpopCommand(highest bool) func(*conn, []string) {
+	return func(c *conn, args []string) {
+		if len(args) > 3 {
+			c.w.Error(errSyntax)
+			return
+		}
+		count, many := int64(1), len(args) == 3
+		if many {
+			var ok bool
+			if count, ok = parseInt(args[2]); !ok || count < 0 {
+				c.w.Error("ERR value is out of range, must be positive")
+				return
+			}
+		}
+		z, ok := lookup[*zset](c, args[1])
+		if !ok {
+			return
+		}
+		n := int(min(count, int64(z.size())))
+		from, to := 0, n
+		if highest {
+			from, to = z.size()-n, z.size()
+		}
+		q := zrangeQuery{reverse: highest, withScores: true}
+		if c.w.RESP3 && !many && n == 1 {
+			node := z.order.At(from)
+			c.w.Array(2) // a single pair is not nested
+			c.w.Bulk(node.Member)
+			c.w.Double(node.Score)
+		} else {
+			q.reply(c, z, from, to)
+		}
+		c.srv.removeRanks(args[1], z, from, to)
 	}
 }
