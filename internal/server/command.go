@@ -41,6 +41,7 @@ func init() {
 	for _, group := range [][]command{
 		connectionCommands,
 		serverCommands,
+		keyCommands,
 		stringCommands,
 	} {
 		for _, cmd := range group {
@@ -67,6 +68,7 @@ const (
 	errNotFloat   = "ERR value is not a valid float"
 	errOverflow   = "ERR increment or decrement would overflow"
 	errNaN        = "ERR increment would produce NaN or Infinity"
+	errNoSuchKey  = "ERR no such key"
 	errTooLong    = "ERR string exceeds maximum allowed size (proto-max-bulk-len)"
 )
 
@@ -152,4 +154,54 @@ func span(start, stop int64, n int) (from, to int) {
 		return 0, 0
 	}
 	return int(start), int(stop) + 1
+}
+
+// scanOptions are the arguments that SCAN, HSCAN, SSCAN and ZSCAN share.
+type scanOptions struct {
+	cursor   uint64
+	count    int
+	pattern  string
+	typeName string
+}
+
+func parseScan(c *conn, cursor string, options []string) (o scanOptions, ok bool) {
+	o = scanOptions{count: 10, pattern: "*"}
+	var err error
+	if o.cursor, err = strconv.ParseUint(cursor, 10, 64); err != nil {
+		c.w.Error("ERR invalid cursor")
+		return o, false
+	}
+	if len(options)%2 != 0 {
+		c.w.Error(errSyntax)
+		return o, false
+	}
+	for i := 0; i < len(options); i += 2 {
+		value := options[i+1]
+		switch strings.ToLower(options[i]) {
+		case "match":
+			o.pattern = value
+		case "count":
+			n, ok := intArg(c, value)
+			if !ok {
+				return o, false
+			}
+			if n < 1 {
+				c.w.Error(errSyntax)
+				return o, false
+			}
+			o.count = int(n)
+		case "type":
+			o.typeName = strings.ToLower(value)
+		default:
+			c.w.Error(errSyntax)
+			return o, false
+		}
+	}
+	return o, true
+}
+
+func replyScan(c *conn, cursor uint64, items []string) {
+	c.w.Array(2)
+	c.w.Bulk(strconv.FormatUint(cursor, 10))
+	c.w.Bulks(items)
 }

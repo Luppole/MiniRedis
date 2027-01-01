@@ -79,6 +79,17 @@ func (k *keyspace) expireSome() bool {
 	return expired > sample/4
 }
 
+// typeName returns the name of a value's type, as the TYPE command reports it.
+func typeName(value any) string {
+	switch value.(type) {
+	case nil:
+		return "none"
+	case string:
+		return "string"
+	}
+	panic("unknown type of value")
+}
+
 // lookupString returns the string stored at a key. Like lookup, it replies with
 // an error if the key holds something else.
 func lookupString(c *conn, key string) (value string, exists, ok bool) {
