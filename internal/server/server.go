@@ -47,6 +47,8 @@ type Server struct {
 	nextID   int64
 
 	watchers map[string]map[*conn]struct{} // clients that WATCH a key
+	blocked  map[string][]*waiter          // clients in BLPOP, oldest first
+	ready    []string                      // keys that got elements some of them wait for
 
 	// The state of the command that is running.
 	changed     bool       // it modified something
@@ -71,6 +73,7 @@ func New(cfg Config) (*Server, error) {
 		stop:     make(chan struct{}),
 		conns:    make(map[*conn]struct{}),
 		watchers: make(map[string]map[*conn]struct{}),
+		blocked:  make(map[string][]*waiter),
 	}
 	s.db = newKeyspace(s.keyExpired)
 	s.wg.Go(s.background)
@@ -190,6 +193,7 @@ func (s *Server) dispatch(c *conn, args []string) {
 	}
 	s.db.updateClock()
 	s.call(c, cmd, args)
+	s.serveBlocked()
 }
 
 // check finds a command and returns the reason it cannot run, if there is one.

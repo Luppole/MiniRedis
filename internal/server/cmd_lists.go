@@ -45,6 +45,7 @@ func (s *Server) pushTo(key string, l *list, front bool, values ...string) int {
 		push(l, value, front)
 	}
 	s.touch(key)
+	s.signalList(key)
 	return l.Len()
 }
 

@@ -131,6 +131,7 @@ func moveKey(c *conn, from, to string) bool {
 	}
 	c.srv.touch(from)
 	c.srv.touch(to)
+	c.srv.signalList(to)
 	return true
 }
 
@@ -157,6 +158,7 @@ func copyKey(c *conn, args []string) {
 		db.expires.Set(to, at)
 	}
 	c.srv.touch(to)
+	c.srv.signalList(to)
 	c.w.Int(1)
 }
 

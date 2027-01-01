@@ -49,6 +49,7 @@ func init() {
 		hashCommands,
 		setCommands,
 		zsetCommands,
+		blockingCommands,
 		transactionCommands,
 	} {
 		for _, cmd := range group {
