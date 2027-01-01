@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Luppole/MiniRedis/internal/dict"
+	"github.com/Luppole/MiniRedis/internal/glob"
 )
 
 var setCommands = []command{
@@ -24,6 +25,7 @@ var setCommands = []command{
 	{"sunionstore", -3, write, combineStoreCommand(union)},
 	{"sdiffstore", -3, write, combineStoreCommand(difference)},
 	{"sintercard", -3, 0, sinterCard},
+	{"sscan", -3, 0, sscan},
 }
 
 func sadd(c *conn, args []string) {
@@ -354,4 +356,22 @@ func sinterCard(c *conn, args []string) {
 		size = min(size, limit)
 	}
 	c.w.Int(size)
+}
+
+func sscan(c *conn, args []string) {
+	options, ok := parseScan(c, args[2], args[3:])
+	if !ok {
+		return
+	}
+	members, ok := lookup[*set](c, args[1])
+	if !ok {
+		return
+	}
+	var items []string
+	next := members.Scan(options.cursor, options.count, func(member string, _ struct{}) {
+		if glob.Match(options.pattern, member) {
+			items = append(items, member)
+		}
+	})
+	replyScan(c, next, items)
 }
