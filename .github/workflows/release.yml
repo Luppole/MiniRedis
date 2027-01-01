@@ -24,7 +24,7 @@ jobs:
             program=miniredis
             if [ "$GOOS" = windows ]; then program=miniredis.exe; fi
             go build -trimpath -ldflags "-s -w" -o "$program" ./cmd/miniredis
-            tar -czf "dist/miniredis-$GOOS-$GOARCH.tar.gz" "$program" README.md
+            tar -czf "dist/miniredis-$GOOS-$GOARCH.tar.gz" "$program" LICENSE README.md
           done
           cd dist && sha256sum * > checksums.txt
       - name: Attach to the release

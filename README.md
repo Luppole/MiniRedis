@@ -107,3 +107,7 @@ Run `scripts/benchmark.py` to measure it on your machine.
 go test -race ./...                # compares with Redis if redis-server is installed
 cd test/clients && go test ./...   # uses the go-redis client library
 ```
+
+## License
+
+[MIT](LICENSE)
