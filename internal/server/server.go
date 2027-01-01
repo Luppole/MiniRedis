@@ -1,0 +1,183 @@
+// Package server implements the database: the network side, the keyspace and
+// the commands.
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"sync"
+	"time"
+)
+
+// Version is the version of MiniRedis.
+const Version = "1.0.0"
+
+// compatVersion is the Redis version reported to clients, which some of them
+// use to decide what they can send.
+const compatVersion = "7.0.0"
+
+// Config holds the settings of a Server. The zero value asks for no password, and allows any number of clients.
+type Config struct {
+	Password   string // required from clients unless empty
+	MaxClients int    // connections beyond this are refused, unless zero
+	Logger     *slog.Logger
+}
+
+// Server is a database that serves clients over the Redis protocol.
+//
+// Each client has its own goroutine, which reads commands and writes replies.
+// The commands themselves run one at a time, under mu. That gives the same
+// guarantee as the single thread of Redis: every command is atomic.
+type Server struct {
+	cfg Config
+	log *slog.Logger
+
+	wg   sync.WaitGroup // clients and background work
+	stop chan struct{}
+
+	mu       sync.Mutex // guards everything below
+	listener net.Listener
+	closed   bool
+	conns    map[*conn]struct{}
+	nextID   int64
+}
+
+// New creates a Server with an empty database.
+func New(cfg Config) (*Server, error) {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	s := &Server{
+		cfg:   cfg,
+		log:   cfg.Logger,
+		stop:  make(chan struct{}),
+		conns: make(map[*conn]struct{}),
+	}
+	return s, nil
+}
+
+// Serve accepts clients until Close is called, and then returns nil. It closes
+// the listener.
+func (s *Server) Serve(listener net.Listener) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return listener.Close()
+	}
+	s.listener = listener
+	s.mu.Unlock()
+
+	for {
+		nc, err := listener.Accept()
+		if err != nil {
+			select {
+			case <-s.stop:
+				return nil
+			default:
+			}
+			if errors.Is(err, net.ErrClosed) {
+				return err
+			}
+			// Most likely there are no file descriptors left. Waiting lets
+			// some clients leave.
+			s.log.Error("cannot accept a client", "error", err)
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		s.accept(nc)
+	}
+}
+
+func (s *Server) accept(nc net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		_ = nc.Close()
+		return
+	}
+	if s.cfg.MaxClients > 0 && len(s.conns) >= s.cfg.MaxClients {
+		_ = nc.SetWriteDeadline(time.Now().Add(time.Second))
+		_, _ = nc.Write([]byte("-ERR max number of clients reached\r\n"))
+		_ = nc.Close()
+		return
+	}
+	s.nextID++
+	c := newConn(s, nc, s.nextID)
+	s.conns[c] = struct{}{}
+	s.wg.Go(c.serve)
+}
+
+// Close disconnects every client.
+func (s *Server) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	close(s.stop)
+	if s.listener != nil {
+		_ = s.listener.Close()
+	}
+	for c := range s.conns {
+		_ = c.net.Close()
+	}
+	s.mu.Unlock()
+
+	s.wg.Wait()
+	return nil
+}
+
+// ListenAndServe serves on a TCP address until the context is cancelled.
+//
+// The address is claimed before anything else is set up.
+func ListenAndServe(ctx context.Context, addr string, cfg Config) error {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	s, err := New(cfg)
+	if err != nil {
+		return errors.Join(err, listener.Close())
+	}
+	s.log.Info("ready to accept connections", "address", listener.Addr().String())
+
+	stopped := make(chan error, 1)
+	cancel := context.AfterFunc(ctx, func() { stopped <- s.Close() })
+	err = s.Serve(listener)
+	if cancel() {
+		return errors.Join(err, s.Close())
+	}
+	return errors.Join(err, <-stopped)
+}
+
+// dispatch checks a command from a client and runs it. The caller holds mu.
+func (s *Server) dispatch(c *conn, args []string) {
+	cmd, problem := s.check(c, args)
+	if problem != "" {
+		c.w.Error(problem)
+		return
+	}
+	cmd.run(c, args)
+}
+
+// check finds a command and returns the reason it cannot run, if there is one.
+func (s *Server) check(c *conn, args []string) (cmd *command, problem string) {
+	cmd = lookupCommand(args[0])
+	if cmd == nil {
+		if !c.authenticated {
+			return nil, errNoAuth
+		}
+		return nil, unknownCommand(args)
+	}
+	switch {
+	case !cmd.validArity(len(args)):
+		return nil, fmt.Sprintf("ERR wrong number of arguments for '%s' command", cmd.name)
+	case !c.authenticated && !cmd.has(beforeAuth):
+		return nil, errNoAuth
+	}
+	return cmd, ""
+}
