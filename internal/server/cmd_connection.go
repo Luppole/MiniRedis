@@ -13,8 +13,8 @@ var connectionCommands = []command{
 	{"hello", -1, beforeAuth, hello},
 	{"select", 2, 0, selectDB},
 	{"client", -2, 0, client},
-	{"reset", 1, beforeAuth, reset},
-	{"quit", -1, beforeAuth, quit},
+	{"reset", 1, beforeAuth | controlsMulti, reset},
+	{"quit", -1, beforeAuth | controlsMulti, quit},
 }
 
 func ping(c *conn, args []string) {
@@ -164,9 +164,9 @@ func client(c *conn, args []string) {
 	case sub == "list" && len(args) == 2:
 		var b strings.Builder
 		for other := range c.srv.conns {
-			fmt.Fprintf(&b, "id=%d addr=%s name=%s resp=%d\n",
+			fmt.Fprintf(&b, "id=%d addr=%s name=%s multi=%d resp=%d\n",
 				other.id, other.net.RemoteAddr(), other.name,
-				other.protocol())
+				other.multi.length(), other.protocol())
 		}
 		c.w.Bulk(b.String())
 	default:
@@ -189,6 +189,8 @@ func (c *conn) setName(name string) bool {
 
 // reset returns the connection to the state of a new one.
 func reset(c *conn, _ []string) {
+	c.srv.unwatch(c)
+	c.multi = multiState{}
 	c.name = ""
 	c.authenticated = c.srv.cfg.Password == ""
 	c.w.RESP3 = false

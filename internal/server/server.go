@@ -46,9 +46,13 @@ type Server struct {
 	conns    map[*conn]struct{}
 	nextID   int64
 
+	watchers map[string]map[*conn]struct{} // clients that WATCH a key
+
 	// The state of the command that is running.
-	changed   bool       // it modified something
-	propagate [][]string // what to log instead of the command itself
+	changed     bool       // it modified something
+	propagate   [][]string // what to log instead of the command itself
+	inExec      bool
+	multiLogged bool
 
 	stats struct {
 		connections, commands, expired, hits, misses int64
@@ -61,11 +65,12 @@ func New(cfg Config) (*Server, error) {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 	s := &Server{
-		cfg:     cfg,
-		log:     cfg.Logger,
-		started: time.Now(),
-		stop:    make(chan struct{}),
-		conns:   make(map[*conn]struct{}),
+		cfg:      cfg,
+		log:      cfg.Logger,
+		started:  time.Now(),
+		stop:     make(chan struct{}),
+		conns:    make(map[*conn]struct{}),
+		watchers: make(map[string]map[*conn]struct{}),
 	}
 	s.db = newKeyspace(s.keyExpired)
 	s.wg.Go(s.background)
@@ -168,12 +173,19 @@ func ListenAndServe(ctx context.Context, addr string, cfg Config) error {
 	return errors.Join(err, <-stopped)
 }
 
-// dispatch checks a command from a client and runs it. The caller holds mu.
+// dispatch checks a command from a client and runs it, or queues it if the
+// client is in a transaction. The caller holds mu.
 func (s *Server) dispatch(c *conn, args []string) {
 	s.stats.commands++
 	cmd, problem := s.check(c, args)
 	if problem != "" {
 		c.w.Error(problem)
+		c.multi.broken = true
+		return
+	}
+	if c.multi.active && !cmd.has(controlsMulti) {
+		c.multi.queue = append(c.multi.queue, queuedCommand{cmd, args})
+		c.w.Simple("QUEUED")
 		return
 	}
 	s.db.updateClock()
@@ -194,6 +206,8 @@ func (s *Server) check(c *conn, args []string) (cmd *command, problem string) {
 		return nil, fmt.Sprintf("ERR wrong number of arguments for '%s' command", cmd.name)
 	case !c.authenticated && !cmd.has(beforeAuth):
 		return nil, errNoAuth
+	case c.multi.active && cmd.has(noMulti):
+		return nil, "ERR Command not allowed inside a transaction"
 	}
 	return cmd, ""
 }
@@ -214,8 +228,11 @@ func (s *Server) call(c *conn, cmd *command, args []string) {
 }
 
 // touch records that the running command changed a key.
-func (s *Server) touch(_ string) {
+func (s *Server) touch(key string) {
 	s.changed = true
+	for c := range s.watchers[key] {
+		c.multi.conflict = true
+	}
 }
 
 // logInstead replaces what is logged for the running command. Commands use it
@@ -226,6 +243,10 @@ func (s *Server) logInstead(args ...string) {
 }
 
 func (s *Server) logCommand(args ...string) {
+	if s.inExec && !s.multiLogged {
+		s.multiLogged = true
+		// TODO: log MULTI
+	}
 	_ = args // TODO: write it to a file
 }
 

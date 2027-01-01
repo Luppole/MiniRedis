@@ -25,6 +25,11 @@ func flush(c *conn, args []string) {
 		c.w.Error(errSyntax)
 		return
 	}
+	for key := range c.srv.watchers {
+		if c.srv.db.values.Has(key) {
+			c.srv.touch(key)
+		}
+	}
 	c.srv.db.clear()
 	c.srv.changed = true
 	c.w.Simple("OK")

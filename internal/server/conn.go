@@ -20,6 +20,8 @@ type conn struct {
 	name          string
 	authenticated bool
 	quit          bool
+
+	multi multiState
 }
 
 func newConn(s *Server, nc net.Conn, id int64) *conn {
@@ -110,6 +112,7 @@ func (c *conn) close() {
 	s := c.srv
 	s.mu.Lock()
 	delete(s.conns, c)
+	s.unwatch(c)
 	s.mu.Unlock()
 	_ = c.net.Close()
 }
