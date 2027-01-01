@@ -11,6 +11,12 @@ var hashCommands = []command{
 	{"hget", 3, 0, hget},
 	{"hmget", -3, 0, hmget},
 	{"hgetall", 2, 0, hgetall},
+	{"hkeys", 2, 0, hkeys},
+	{"hvals", 2, 0, hvals},
+	{"hlen", 2, 0, hlen},
+	{"hexists", 3, 0, hexists},
+	{"hstrlen", 3, 0, hstrlen},
+	{"hdel", -3, write, hdel},
 }
 
 // hashFor returns the hash at a key and creates it if necessary. The caller
@@ -96,4 +102,57 @@ func hgetall(c *conn, args []string) {
 		c.w.Bulk(field)
 		c.w.Bulk(value)
 	}
+}
+
+func hkeys(c *conn, args []string) {
+	if h, ok := lookup[*hash](c, args[1]); ok {
+		c.w.Bulks(h.Keys())
+	}
+}
+
+func hvals(c *conn, args []string) {
+	h, ok := lookup[*hash](c, args[1])
+	if !ok {
+		return
+	}
+	c.w.Array(h.Len())
+	for _, value := range h.All() {
+		c.w.Bulk(value)
+	}
+}
+
+func hlen(c *conn, args []string) {
+	if h, ok := lookup[*hash](c, args[1]); ok {
+		c.w.Int(int64(h.Len()))
+	}
+}
+
+func hexists(c *conn, args []string) {
+	if h, ok := lookup[*hash](c, args[1]); ok {
+		c.w.Bool(h.Has(args[2]))
+	}
+}
+
+func hstrlen(c *conn, args []string) {
+	if h, ok := lookup[*hash](c, args[1]); ok {
+		value, _ := h.Get(args[2])
+		c.w.Int(int64(len(value)))
+	}
+}
+
+func hdel(c *conn, args []string) {
+	h, ok := lookup[*hash](c, args[1])
+	if !ok {
+		return
+	}
+	deleted := int64(0)
+	for _, field := range args[2:] {
+		if h.Delete(field) {
+			deleted++
+		}
+	}
+	if deleted > 0 {
+		c.srv.shrunk(args[1], h.Len())
+	}
+	c.w.Int(deleted)
 }
