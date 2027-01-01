@@ -11,6 +11,9 @@ var listCommands = []command{
 	{"rpop", -2, write, popCommand(false)},
 	{"llen", 2, 0, llen},
 	{"lrange", 4, 0, lrange},
+	{"lindex", 3, 0, lindex},
+	{"lset", 4, write, lset},
+	{"linsert", 5, write, linsert},
 }
 
 func push(l *list, value string, front bool) {
@@ -121,4 +124,85 @@ func lrange(c *conn, args []string) {
 	for i := from; i < to; i++ {
 		c.w.Bulk(l.At(i))
 	}
+}
+
+// position converts an index that may be negative, and reports whether it is
+// in the list.
+func position(l *list, index int64) (int, bool) {
+	if index < 0 {
+		index += int64(l.Len())
+	}
+	return int(index), index >= 0 && index < int64(l.Len())
+}
+
+func lindex(c *conn, args []string) {
+	l, ok := lookup[*list](c, args[1])
+	if !ok {
+		return
+	}
+	if l == nil {
+		c.w.Null()
+		return
+	}
+	index, ok := intArg(c, args[2])
+	if !ok {
+		return
+	}
+	if i, ok := position(l, index); ok {
+		c.w.Bulk(l.At(i))
+	} else {
+		c.w.Null()
+	}
+}
+
+func lset(c *conn, args []string) {
+	l, ok := lookup[*list](c, args[1])
+	if !ok {
+		return
+	}
+	if l == nil {
+		c.w.Error(errNoSuchKey)
+		return
+	}
+	index, ok := intArg(c, args[2])
+	if !ok {
+		return
+	}
+	i, ok := position(l, index)
+	if !ok {
+		c.w.Error("ERR index out of range")
+		return
+	}
+	l.Set(i, args[3])
+	c.srv.touch(args[1])
+	c.w.Simple("OK")
+}
+
+func linsert(c *conn, args []string) {
+	where := strings.ToLower(args[2])
+	if where != "before" && where != "after" {
+		c.w.Error(errSyntax)
+		return
+	}
+	l, ok := lookup[*list](c, args[1])
+	if !ok {
+		return
+	}
+	if l == nil {
+		c.w.Int(0)
+		return
+	}
+	for i := range l.Len() {
+		if l.At(i) != args[3] {
+			continue
+		}
+		if where == "after" {
+			i++
+		}
+		l.Insert(i, args[4])
+		c.srv.touch(args[1])
+		c.w.Int(int64(l.Len()))
+		return
+	}
+	c.w.Int(-1)
 }
