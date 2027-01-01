@@ -1,3 +1,4 @@
 /miniredis
 *.aof
 *.aof.rewrite
+/dist/
