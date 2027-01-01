@@ -5,7 +5,14 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Luppole/MiniRedis/internal/deque"
 	"github.com/Luppole/MiniRedis/internal/dict"
+)
+
+// A value is one of string or *list. Collections are never
+// empty: removing the last element removes the key.
+type (
+	list = deque.Deque[string]
 )
 
 // keyspace maps keys to values and knows when they expire. Times are in
@@ -86,8 +93,23 @@ func typeName(value any) string {
 		return "none"
 	case string:
 		return "string"
+	case *list:
+		return "list"
 	}
 	panic("unknown type of value")
+}
+
+// lookup returns the collection stored at a key, or nil if there is none. If
+// the key holds something else, it replies with an error and ok is false.
+func lookup[T *list](c *conn, key string) (value T, ok bool) {
+	switch v := c.srv.db.get(key).(type) {
+	case nil:
+		return nil, true
+	case T:
+		return v, true
+	}
+	c.w.Error(errWrongType)
+	return nil, false
 }
 
 // lookupString returns the string stored at a key. Like lookup, it replies with
@@ -101,6 +123,15 @@ func lookupString(c *conn, key string) (value string, exists, ok bool) {
 	}
 	c.w.Error(errWrongType)
 	return "", false, false
+}
+
+// shrunk records that elements were removed from a collection, and removes the
+// key if none are left.
+func (s *Server) shrunk(key string, remaining int) {
+	if remaining == 0 {
+		s.db.delete(key)
+	}
+	s.touch(key)
 }
 
 // expiryTime converts an argument to milliseconds since 1970. The unit is in

@@ -3,6 +3,7 @@ package server
 import (
 	"strings"
 
+	"github.com/Luppole/MiniRedis/internal/deque"
 	"github.com/Luppole/MiniRedis/internal/glob"
 )
 
@@ -150,12 +151,24 @@ func copyKey(c *conn, args []string) {
 		return
 	}
 	db.delete(to)
-	db.set(to, value)
+	db.set(to, clone(value))
 	if at, ok := db.expires.Get(from); ok {
 		db.expires.Set(to, at)
 	}
 	c.srv.touch(to)
 	c.w.Int(1)
+}
+
+func clone(value any) any {
+	switch v := value.(type) {
+	case *list:
+		l := new(deque.Deque[string])
+		for i := range v.Len() {
+			l.PushBack(v.At(i))
+		}
+		return l
+	}
+	return value // strings cannot be modified
 }
 
 func expireCommand(unit int64, absolute bool) func(*conn, []string) {

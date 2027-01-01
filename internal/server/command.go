@@ -43,6 +43,7 @@ func init() {
 		serverCommands,
 		keyCommands,
 		stringCommands,
+		listCommands,
 	} {
 		for _, cmd := range group {
 			commands[cmd.name] = &cmd
