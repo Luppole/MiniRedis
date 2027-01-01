@@ -2,6 +2,7 @@ package server
 
 import (
 	"math/rand/v2"
+	"strings"
 
 	"github.com/Luppole/MiniRedis/internal/dict"
 )
@@ -22,6 +23,7 @@ var setCommands = []command{
 	{"sinterstore", -3, write, combineStoreCommand(intersect)},
 	{"sunionstore", -3, write, combineStoreCommand(union)},
 	{"sdiffstore", -3, write, combineStoreCommand(difference)},
+	{"sintercard", -3, 0, sinterCard},
 }
 
 func sadd(c *conn, args []string) {
@@ -319,4 +321,37 @@ func storeCollection(c *conn, key string, value any, size int) {
 		c.srv.touch(key)
 	}
 	c.w.Int(int64(size))
+}
+
+func sinterCard(c *conn, args []string) {
+	n, ok := parseInt(args[1])
+	if !ok || n <= 0 {
+		c.w.Error("ERR numkeys should be greater than 0")
+		return
+	}
+	if n > int64(len(args)-2) {
+		c.w.Error("ERR Number of keys can't be greater than number of args")
+		return
+	}
+	keys, rest := args[2:n+2], args[n+2:]
+	limit := int64(0)
+	if len(rest) > 0 {
+		if len(rest) != 2 || !strings.EqualFold(rest[0], "limit") {
+			c.w.Error(errSyntax)
+			return
+		}
+		if limit, ok = parseInt(rest[1]); !ok || limit < 0 {
+			c.w.Error("ERR LIMIT can't be negative")
+			return
+		}
+	}
+	sets, ok := lookupSets(c, keys)
+	if !ok {
+		return
+	}
+	size := int64(intersect(sets).Len())
+	if limit > 0 {
+		size = min(size, limit)
+	}
+	c.w.Int(size)
 }
