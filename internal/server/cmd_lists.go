@@ -1,10 +1,14 @@
 package server
 
+import "strings"
+
 var listCommands = []command{
 	{"lpush", -3, write, pushCommand(true, false)},
 	{"rpush", -3, write, pushCommand(false, false)},
 	{"lpushx", -3, write, pushCommand(true, true)},
 	{"rpushx", -3, write, pushCommand(false, true)},
+	{"lpop", -2, write, popCommand(true)},
+	{"rpop", -2, write, popCommand(false)},
 	{"llen", 2, 0, llen},
 	{"lrange", 4, 0, lrange},
 }
@@ -15,6 +19,13 @@ func push(l *list, value string, front bool) {
 	} else {
 		l.PushBack(value)
 	}
+}
+
+func pop(l *list, front bool) string {
+	if front {
+		return l.PopFront()
+	}
+	return l.PopBack()
 }
 
 // pushTo adds elements to a list, which it creates if l is nil.
@@ -41,6 +52,44 @@ func pushCommand(front, onlyExisting bool) func(*conn, []string) {
 			return
 		}
 		c.w.Int(int64(c.srv.pushTo(args[1], l, front, args[2:]...)))
+	}
+}
+
+func popCommand(front bool) func(*conn, []string) {
+	return func(c *conn, args []string) {
+		if len(args) > 3 {
+			c.w.Error("ERR wrong number of arguments for '" + strings.ToLower(args[0]) + "' command")
+			return
+		}
+		count, many := int64(1), len(args) == 3
+		if many {
+			var ok bool
+			if count, ok = parseInt(args[2]); !ok || count < 0 {
+				c.w.Error("ERR value is out of range, must be positive")
+				return
+			}
+		}
+		l, ok := lookup[*list](c, args[1])
+		switch {
+		case !ok:
+			return
+		case l == nil && many:
+			c.w.NullArray()
+			return
+		case l == nil:
+			c.w.Null()
+			return
+		}
+		n := int(min(count, int64(l.Len())))
+		if many {
+			c.w.Array(n)
+		}
+		for range n {
+			c.w.Bulk(pop(l, front))
+		}
+		if n > 0 {
+			c.srv.shrunk(args[1], l.Len())
+		}
 	}
 }
 
