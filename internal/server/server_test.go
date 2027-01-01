@@ -125,13 +125,14 @@ func TestMaxClients(t *testing.T) {
 
 func TestClose(t *testing.T) {
 	s, addr := start(t, Config{})
-	idle, blocked := dial(t, addr), dial(t, addr)
+	idle, blocked, sub := dial(t, addr), dial(t, addr), dial(t, addr)
 	idle.expect("PING", "PONG")
 	blocked.send("BLPOP", "a", "0")
+	sub.expect("SUBSCRIBE a", array("subscribe", "a", 1))
 	if err := s.Close(); err != nil {
 		t.Error(err)
 	}
-	for _, c := range []*testClient{idle, blocked} {
+	for _, c := range []*testClient{idle, blocked, sub} {
 		c.expectClosed()
 	}
 	if _, err := net.Dial("tcp", addr); err == nil {
