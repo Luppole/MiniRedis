@@ -74,6 +74,8 @@ func info(c *conn, args []string) {
 			{"expired_keys", s.stats.expired},
 			{"keyspace_hits", s.stats.hits},
 			{"keyspace_misses", s.stats.misses},
+			{"pubsub_channels", len(s.channels)},
+			{"pubsub_patterns", len(s.patterns)},
 		}},
 		{"Replication", [][2]any{{"role", "master"}, {"connected_slaves", 0}}},
 		{"Keyspace", nil},

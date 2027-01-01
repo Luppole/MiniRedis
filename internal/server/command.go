@@ -21,10 +21,11 @@ type command struct {
 type flags uint
 
 const (
-	write         flags = 1 << iota // can change the data
-	beforeAuth                      // allowed without a password
-	controlsMulti                   // runs at once inside a transaction
-	noMulti                         // not allowed inside a transaction
+	write           flags = 1 << iota // can change the data
+	beforeAuth                        // allowed without a password
+	whileSubscribed                   // allowed in a RESP2 connection with subscriptions
+	controlsMulti                     // runs at once inside a transaction
+	noMulti                           // not allowed inside a transaction
 )
 
 func (cmd *command) has(f flags) bool { return cmd.flags&f != 0 }
@@ -51,6 +52,7 @@ func init() {
 		zsetCommands,
 		blockingCommands,
 		transactionCommands,
+		pubsubCommands,
 	} {
 		for _, cmd := range group {
 			commands[cmd.name] = &cmd

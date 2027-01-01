@@ -46,6 +46,8 @@ type Server struct {
 	conns    map[*conn]struct{}
 	nextID   int64
 
+	channels map[string]map[*conn]struct{} // pub/sub subscribers
+	patterns map[string]map[*conn]struct{}
 	watchers map[string]map[*conn]struct{} // clients that WATCH a key
 	blocked  map[string][]*waiter          // clients in BLPOP, oldest first
 	ready    []string                      // keys that got elements some of them wait for
@@ -72,6 +74,8 @@ func New(cfg Config) (*Server, error) {
 		started:  time.Now(),
 		stop:     make(chan struct{}),
 		conns:    make(map[*conn]struct{}),
+		channels: make(map[string]map[*conn]struct{}),
+		patterns: make(map[string]map[*conn]struct{}),
 		watchers: make(map[string]map[*conn]struct{}),
 		blocked:  make(map[string][]*waiter),
 	}
@@ -212,6 +216,8 @@ func (s *Server) check(c *conn, args []string) (cmd *command, problem string) {
 		return nil, errNoAuth
 	case c.multi.active && cmd.has(noMulti):
 		return nil, "ERR Command not allowed inside a transaction"
+	case !c.w.RESP3 && c.subscriptions() > 0 && !cmd.has(whileSubscribed):
+		return nil, fmt.Sprintf("ERR Can't execute '%s': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context", cmd.name)
 	}
 	return cmd, ""
 }
