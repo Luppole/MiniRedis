@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/Luppole/MiniRedis/internal/glob"
 	"github.com/Luppole/MiniRedis/internal/resp"
 )
 
@@ -31,6 +32,7 @@ var zsetCommands = []command{
 	{"zpopmax", -2, write, zpopCommand(true)},
 	{"zunionstore", -4, write, zcombineStore},
 	{"zinterstore", -4, write, zcombineStore},
+	{"zscan", -3, 0, zscan},
 }
 
 // zsetFor returns the sorted set at a key and creates it if necessary. The
@@ -594,4 +596,25 @@ func zeroIfNaN(f float64) float64 {
 		return 0
 	}
 	return f
+}
+
+func zscan(c *conn, args []string) {
+	options, ok := parseScan(c, args[2], args[3:])
+	if !ok {
+		return
+	}
+	z, ok := lookup[*zset](c, args[1])
+	if !ok {
+		return
+	}
+	var items []string
+	next := uint64(0)
+	if z != nil {
+		next = z.scores.Scan(options.cursor, options.count, func(member string, score float64) {
+			if glob.Match(options.pattern, member) {
+				items = append(items, member, resp.FormatFloat(score))
+			}
+		})
+	}
+	replyScan(c, next, items)
 }
