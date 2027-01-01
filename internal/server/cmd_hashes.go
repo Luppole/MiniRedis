@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/Luppole/MiniRedis/internal/dict"
+	"github.com/Luppole/MiniRedis/internal/glob"
 )
 
 var hashCommands = []command{
@@ -22,6 +23,7 @@ var hashCommands = []command{
 	{"hdel", -3, write, hdel},
 	{"hincrby", 4, write, hincrBy},
 	{"hincrbyfloat", 4, write, hincrByFloat},
+	{"hscan", -3, 0, hscan},
 }
 
 // hashFor returns the hash at a key and creates it if necessary. The caller
@@ -219,4 +221,22 @@ func hincrByFloat(c *conn, args []string) {
 	c.srv.touch(args[1])
 	c.srv.logInstead("HSET", args[1], args[2], result)
 	c.w.Bulk(result)
+}
+
+func hscan(c *conn, args []string) {
+	options, ok := parseScan(c, args[2], args[3:])
+	if !ok {
+		return
+	}
+	h, ok := lookup[*hash](c, args[1])
+	if !ok {
+		return
+	}
+	var items []string
+	next := h.Scan(options.cursor, options.count, func(field, value string) {
+		if glob.Match(options.pattern, field) {
+			items = append(items, field, value)
+		}
+	})
+	replyScan(c, next, items)
 }
