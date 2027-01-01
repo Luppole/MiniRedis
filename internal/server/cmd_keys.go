@@ -1,6 +1,8 @@
 package server
 
 import (
+	"strings"
+
 	"github.com/Luppole/MiniRedis/internal/glob"
 )
 
@@ -13,6 +15,9 @@ var keyCommands = []command{
 	{"keys", 2, 0, keys},
 	{"scan", -2, 0, scan},
 	{"randomkey", 1, 0, randomKey},
+	{"rename", 3, write, rename},
+	{"renamenx", 3, write, renameNX},
+	{"copy", -3, write, copyKey},
 }
 
 func del(c *conn, args []string) {
@@ -79,4 +84,67 @@ func randomKey(c *conn, _ []string) {
 		}
 	}
 	c.w.Null()
+}
+
+func rename(c *conn, args []string) {
+	if moveKey(c, args[1], args[2]) {
+		c.w.Simple("OK")
+	}
+}
+
+func renameNX(c *conn, args []string) {
+	db := c.srv.db
+	if db.get(args[1]) != nil && db.get(args[2]) != nil {
+		c.w.Int(0)
+	} else if moveKey(c, args[1], args[2]) {
+		c.w.Int(1)
+	}
+}
+
+func moveKey(c *conn, from, to string) bool {
+	db := c.srv.db
+	value := db.get(from)
+	if value == nil {
+		c.w.Error(errNoSuchKey)
+		return false
+	}
+	if from == to {
+		return true
+	}
+	at, expires := db.expires.Get(from)
+	db.delete(from)
+	db.delete(to)
+	db.set(to, value)
+	if expires {
+		db.expires.Set(to, at)
+	}
+	c.srv.touch(from)
+	c.srv.touch(to)
+	return true
+}
+
+func copyKey(c *conn, args []string) {
+	replace := len(args) == 4 && strings.EqualFold(args[3], "replace")
+	if len(args) > 3 && !replace {
+		c.w.Error(errSyntax)
+		return
+	}
+	from, to := args[1], args[2]
+	if from == to {
+		c.w.Error("ERR source and destination objects are the same")
+		return
+	}
+	db := c.srv.db
+	value := db.get(from)
+	if value == nil || db.get(to) != nil && !replace {
+		c.w.Int(0)
+		return
+	}
+	db.delete(to)
+	db.set(to, value)
+	if at, ok := db.expires.Get(from); ok {
+		db.expires.Set(to, at)
+	}
+	c.srv.touch(to)
+	c.w.Int(1)
 }
