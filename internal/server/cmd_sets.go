@@ -325,17 +325,35 @@ func storeCollection(c *conn, key string, value any, size int) {
 	c.w.Int(int64(size))
 }
 
-func sinterCard(c *conn, args []string) {
-	n, ok := parseInt(args[1])
+// numberedKeys splits arguments of the form: count, that many keys, the rest.
+func numberedKeys(c *conn, args []string, command string) (keys, rest []string, ok bool) {
+	n, ok := parseInt(args[0])
 	if !ok || n <= 0 {
-		c.w.Error("ERR numkeys should be greater than 0")
+		if ok && command != "" {
+			c.w.Error("ERR at least 1 input key is needed for '" + command + "' command")
+		} else if command != "" {
+			c.w.Error(errNotInteger)
+		} else {
+			c.w.Error("ERR numkeys should be greater than 0")
+		}
+		return nil, nil, false
+	}
+	if n > int64(len(args)-1) {
+		if command != "" {
+			c.w.Error(errSyntax)
+		} else {
+			c.w.Error("ERR Number of keys can't be greater than number of args")
+		}
+		return nil, nil, false
+	}
+	return args[1 : n+1], args[n+1:], true
+}
+
+func sinterCard(c *conn, args []string) {
+	keys, rest, ok := numberedKeys(c, args[1:], "")
+	if !ok {
 		return
 	}
-	if n > int64(len(args)-2) {
-		c.w.Error("ERR Number of keys can't be greater than number of args")
-		return
-	}
-	keys, rest := args[2:n+2], args[n+2:]
 	limit := int64(0)
 	if len(rest) > 0 {
 		if len(rest) != 2 || !strings.EqualFold(rest[0], "limit") {
@@ -351,11 +369,11 @@ func sinterCard(c *conn, args []string) {
 	if !ok {
 		return
 	}
-	size := int64(intersect(sets).Len())
+	n := int64(intersect(sets).Len())
 	if limit > 0 {
-		size = min(size, limit)
+		n = min(n, limit)
 	}
-	c.w.Int(size)
+	c.w.Int(n)
 }
 
 func sscan(c *conn, args []string) {
