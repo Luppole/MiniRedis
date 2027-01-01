@@ -14,6 +14,8 @@ var zsetCommands = []command{
 	{"zscore", 3, 0, zscore},
 	{"zmscore", -3, 0, zmscore},
 	{"zcard", 2, 0, zcard},
+	{"zrank", 3, 0, zrankCommand(false)},
+	{"zrevrank", 3, 0, zrankCommand(true)},
 }
 
 // zsetFor returns the sorted set at a key and creates it if necessary. The
@@ -203,5 +205,24 @@ func zmscore(c *conn, args []string) {
 func zcard(c *conn, args []string) {
 	if z, ok := lookup[*zset](c, args[1]); ok {
 		c.w.Int(int64(z.size()))
+	}
+}
+
+func zrankCommand(reverse bool) func(*conn, []string) {
+	return func(c *conn, args []string) {
+		z, ok := lookup[*zset](c, args[1])
+		if !ok {
+			return
+		}
+		score, exists := z.score(args[2])
+		if !exists {
+			c.w.Null()
+			return
+		}
+		rank := z.order.Rank(score, args[2])
+		if reverse {
+			rank = z.size() - 1 - rank
+		}
+		c.w.Int(int64(rank))
 	}
 }
