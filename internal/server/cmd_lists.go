@@ -16,6 +16,8 @@ var listCommands = []command{
 	{"linsert", 5, write, linsert},
 	{"lrem", 4, write, lrem},
 	{"ltrim", 4, write, ltrim},
+	{"lmove", 5, write, lmove},
+	{"rpoplpush", 3, write, func(c *conn, args []string) { moveElement(c, args[1], args[2], false, true) }},
 }
 
 func push(l *list, value string, front bool) {
@@ -268,4 +270,32 @@ func ltrim(c *conn, args []string) {
 		c.srv.shrunk(args[1], l.Len())
 	}
 	c.w.Simple("OK")
+}
+
+func lmove(c *conn, args []string) {
+	from, to := strings.ToLower(args[3]), strings.ToLower(args[4])
+	if from != "left" && from != "right" || to != "left" && to != "right" {
+		c.w.Error(errSyntax)
+		return
+	}
+	moveElement(c, args[1], args[2], from == "left", to == "left")
+}
+
+func moveElement(c *conn, from, to string, popFront, pushFront bool) {
+	source, ok := lookup[*list](c, from)
+	if !ok {
+		return
+	}
+	if source == nil {
+		c.w.Null()
+		return
+	}
+	target, ok := lookup[*list](c, to)
+	if !ok {
+		return
+	}
+	value := pop(source, popFront)
+	c.srv.pushTo(to, target, pushFront, value)
+	c.srv.shrunk(from, source.Len())
+	c.w.Bulk(value)
 }
