@@ -22,6 +22,10 @@ type conn struct {
 	quit          bool
 
 	multi multiState
+
+	waiter *waiter       // set by a blocking command that has to wait
+	gone   chan struct{} // closed if the client disconnects while it waits
+	peeked chan struct{} // closed when the goroutine from watchForInput ends
 }
 
 func newConn(s *Server, nc net.Conn, id int64) *conn {
@@ -50,7 +54,11 @@ func (c *conn) serve() {
 		var readErr error
 		batch, readErr = c.readBatch(batch[:0])
 		for todo := batch; len(todo) > 0 && !c.quit; {
-			todo = todo[c.runBatch(todo):]
+			n, waiter := c.runBatch(todo)
+			todo = todo[n:]
+			if waiter != nil && !c.wait(waiter) {
+				return
+			}
 			if c.flush() != nil {
 				return
 			}
@@ -70,6 +78,10 @@ func (c *conn) serve() {
 // arrived after it. Running those together is what makes pipelines fast: they
 // share one turn at the lock and one reply packet.
 func (c *conn) readBatch(batch [][]string) ([][]string, error) {
+	if c.peeked != nil {
+		<-c.peeked // the reader is free again once there is input
+		c.gone, c.peeked = nil, nil
+	}
 	for {
 		args, err := c.r.ReadCommand()
 		if err != nil {
@@ -87,18 +99,19 @@ func (c *conn) readBatch(batch [][]string) ([][]string, error) {
 	}
 }
 
-// runBatch runs commands until one of them ends the connection, or until there
-// is a lot to send. It returns how many it ran.
-func (c *conn) runBatch(batch [][]string) int {
+// runBatch runs commands until one of them blocks or ends the connection, or
+// until there is a lot to send. It returns how many it ran, and the waiter of
+// the one that blocks.
+func (c *conn) runBatch(batch [][]string) (int, *waiter) {
 	c.srv.mu.Lock()
 	defer c.srv.mu.Unlock()
 	for i, args := range batch {
 		c.srv.dispatch(c, args)
-		if c.quit || len(c.w.Bytes()) >= 64*1024 {
-			return i + 1
+		if c.waiter != nil || c.quit || len(c.w.Bytes()) >= 64*1024 {
+			return i + 1, c.waiter
 		}
 	}
-	return len(batch)
+	return len(batch), nil
 }
 
 // flush sends the replies.
@@ -113,6 +126,9 @@ func (c *conn) close() {
 	s.mu.Lock()
 	delete(s.conns, c)
 	s.unwatch(c)
+	if c.waiter != nil {
+		s.stopWaiting(c.waiter)
+	}
 	s.mu.Unlock()
 	_ = c.net.Close()
 }

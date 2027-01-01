@@ -62,6 +62,7 @@ func info(c *conn, args []string) {
 		}},
 		{"Clients", [][2]any{
 			{"connected_clients", len(s.conns)},
+			{"blocked_clients", s.countBlocked()},
 		}},
 		{"Memory", [][2]any{
 			{"used_memory", mem.HeapAlloc},
