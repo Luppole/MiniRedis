@@ -16,6 +16,12 @@ var setCommands = []command{
 	{"smove", 4, write, smove},
 	{"spop", -2, write, spop},
 	{"srandmember", -2, 0, srandmember},
+	{"sinter", -2, 0, combineCommand(intersect)},
+	{"sunion", -2, 0, combineCommand(union)},
+	{"sdiff", -2, 0, combineCommand(difference)},
+	{"sinterstore", -3, write, combineStoreCommand(intersect)},
+	{"sunionstore", -3, write, combineStoreCommand(union)},
+	{"sdiffstore", -3, write, combineStoreCommand(difference)},
 }
 
 func sadd(c *conn, args []string) {
@@ -222,4 +228,95 @@ func sample(n, k int) []int {
 	}
 	rand.Shuffle(k, func(i, j int) { picks[i], picks[j] = picks[j], picks[i] })
 	return picks
+}
+
+// lookupSets returns the sets at several keys, with nil for missing ones.
+func lookupSets(c *conn, keys []string) ([]*set, bool) {
+	sets := make([]*set, len(keys))
+	for i, key := range keys {
+		var ok bool
+		if sets[i], ok = lookup[*set](c, key); !ok {
+			return nil, false
+		}
+	}
+	return sets, true
+}
+
+// intersect looks up the members of the smallest set in all the others.
+func intersect(sets []*set) *set {
+	smallest := sets[0]
+	for _, s := range sets {
+		if s.Len() < smallest.Len() {
+			smallest = s
+		}
+	}
+	result := dict.New[struct{}]()
+next:
+	for member := range smallest.All() {
+		for _, s := range sets {
+			if s != smallest && !s.Has(member) {
+				continue next
+			}
+		}
+		result.Set(member, struct{}{})
+	}
+	return result
+}
+
+func union(sets []*set) *set {
+	result := dict.New[struct{}]()
+	for _, s := range sets {
+		for member := range s.All() {
+			result.Set(member, struct{}{})
+		}
+	}
+	return result
+}
+
+// difference returns the members of the first set that are in no other.
+func difference(sets []*set) *set {
+	result := dict.New[struct{}]()
+next:
+	for member := range sets[0].All() {
+		for _, s := range sets[1:] {
+			if s.Has(member) {
+				continue next
+			}
+		}
+		result.Set(member, struct{}{})
+	}
+	return result
+}
+
+func combineCommand(combine func([]*set) *set) func(*conn, []string) {
+	return func(c *conn, args []string) {
+		if sets, ok := lookupSets(c, args[1:]); ok {
+			replySet(c, combine(sets))
+		}
+	}
+}
+
+func combineStoreCommand(combine func([]*set) *set) func(*conn, []string) {
+	return func(c *conn, args []string) {
+		sets, ok := lookupSets(c, args[2:])
+		if !ok {
+			return
+		}
+		result := combine(sets)
+		storeCollection(c, args[1], result, result.Len())
+	}
+}
+
+// storeCollection replaces a key with the result of a command and replies with
+// its size. An empty result removes the key.
+func storeCollection(c *conn, key string, value any, size int) {
+	existed := c.srv.db.get(key) != nil
+	c.srv.db.delete(key)
+	if size > 0 {
+		c.srv.db.set(key, value)
+	}
+	if existed || size > 0 {
+		c.srv.touch(key)
+	}
+	c.w.Int(int64(size))
 }
