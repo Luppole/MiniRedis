@@ -18,6 +18,12 @@ var zsetCommands = []command{
 	{"zrevrank", 3, 0, zrankCommand(true)},
 	{"zcount", 4, 0, zcountCommand(scoreInterval, errScoreRange)},
 	{"zlexcount", 4, 0, zcountCommand(lexInterval, errLexRange)},
+	{"zrange", -4, 0, zrange},
+	{"zrevrange", -4, 0, zrevrange},
+	{"zrangebyscore", -4, 0, zrangeByCommand("byscore", false)},
+	{"zrevrangebyscore", -4, 0, zrangeByCommand("byscore", true)},
+	{"zrangebylex", -4, 0, zrangeByCommand("bylex", false)},
+	{"zrevrangebylex", -4, 0, zrangeByCommand("bylex", true)},
 }
 
 // zsetFor returns the sorted set at a key and creates it if necessary. The
@@ -241,6 +247,174 @@ func zcountCommand(parse parseInterval, problem string) func(*conn, []string) {
 		if z, ok := lookup[*zset](c, args[1]); ok {
 			from, to := z.ranks(in)
 			c.w.Int(int64(to - from))
+		}
+	}
+}
+
+// zrangeQuery is what all of the ZRANGE commands come down to.
+type zrangeQuery struct {
+	by            string // "", "byscore" or "bylex"
+	reverse       bool
+	withScores    bool
+	limited       bool
+	offset, count int64
+}
+
+func zrange(c *conn, args []string) {
+	var q zrangeQuery
+	if !q.parseOptions(c, args[4:], true) {
+		return
+	}
+	q.run(c, args[1], args[2], args[3])
+}
+
+func zrevrange(c *conn, args []string) {
+	q := zrangeQuery{reverse: true}
+	if len(args) > 4 {
+		if len(args) > 5 || !strings.EqualFold(args[4], "withscores") {
+			c.w.Error(errSyntax)
+			return
+		}
+		q.withScores = true
+	}
+	q.run(c, args[1], args[2], args[3])
+}
+
+func zrangeByCommand(by string, reverse bool) func(*conn, []string) {
+	return func(c *conn, args []string) {
+		q := zrangeQuery{by: by, reverse: reverse}
+		if q.parseOptions(c, args[4:], false) {
+			q.run(c, args[1], args[2], args[3])
+		}
+	}
+}
+
+// parseOptions reads the options after the range. Only ZRANGE itself lets the
+// client choose the kind and the direction.
+func (q *zrangeQuery) parseOptions(c *conn, options []string, choose bool) bool {
+	q.count = -1
+	for i := 0; i < len(options); i++ {
+		switch option := strings.ToLower(options[i]); {
+		case option == "withscores":
+			q.withScores = true
+		case option == "limit" && i+2 < len(options):
+			var ok bool
+			if q.offset, q.count, ok = rangeArgs(c, options[i+1:]); !ok {
+				return false
+			}
+			q.limited = true
+			i += 2
+		case choose && option == "rev":
+			q.reverse = true
+		case choose && (option == "byscore" || option == "bylex"):
+			q.by = option
+		default:
+			c.w.Error(errSyntax)
+			return false
+		}
+	}
+	if q.limited && q.by == "" {
+		c.w.Error("ERR syntax error, LIMIT is only supported in combination with either BYSCORE or BYLEX")
+		return false
+	}
+	if q.withScores && q.by == "bylex" {
+		c.w.Error("ERR syntax error, WITHSCORES not supported in combination with BYLEX")
+		return false
+	}
+	return true
+}
+
+func (q *zrangeQuery) run(c *conn, key, start, stop string) {
+	var first, last int64
+	var in interval
+	var ok bool
+	if q.by == "" {
+		first, last, ok = rangeArgs(c, []string{start, stop})
+	} else {
+		if q.reverse {
+			start, stop = stop, start
+		}
+		problem := errScoreRange
+		if q.by == "bylex" {
+			in, ok = lexInterval(start, stop)
+			problem = errLexRange
+		} else {
+			in, ok = scoreInterval(start, stop)
+		}
+		if !ok {
+			c.w.Error(problem)
+		}
+	}
+	if !ok {
+		return
+	}
+	z, ok := lookup[*zset](c, key)
+	if !ok {
+		return
+	}
+
+	var from, to int
+	if q.by != "" {
+		from, to = z.ranks(in)
+	} else {
+		from, to = span(first, last, z.size())
+		if q.reverse {
+			from, to = z.size()-to, z.size()-from
+		}
+	}
+	from, to = q.limit(from, to)
+	q.reply(c, z, from, to)
+}
+
+// limit applies LIMIT to a range of ranks. In reverse, it counts from the end.
+func (q *zrangeQuery) limit(from, to int) (int, int) {
+	if !q.limited {
+		return from, to
+	}
+	size := int64(to - from)
+	if q.offset < 0 || q.offset >= size {
+		return 0, 0
+	}
+	n := size - q.offset
+	if q.count >= 0 {
+		n = min(n, q.count)
+	}
+	if q.reverse {
+		to -= int(q.offset)
+		return to - int(n), to
+	}
+	from += int(q.offset)
+	return from, from + int(n)
+}
+
+func (q *zrangeQuery) reply(c *conn, z *zset, from, to int) {
+	n := to - from
+	pairs := q.withScores && c.w.RESP3 // version 3 nests each member and score
+	if q.withScores && !pairs {
+		c.w.Array(2 * n)
+	} else {
+		c.w.Array(n)
+	}
+	if n == 0 {
+		return
+	}
+	first := from
+	if q.reverse {
+		first = to - 1
+	}
+	node := z.order.At(first)
+	for range n {
+		if pairs {
+			c.w.Array(2)
+		}
+		c.w.Bulk(node.Member)
+		if q.withScores {
+			c.w.Double(node.Score)
+		}
+		if q.reverse {
+			node = node.Prev()
+		} else {
+			node = node.Next()
 		}
 	}
 }
