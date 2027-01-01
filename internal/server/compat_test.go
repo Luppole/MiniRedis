@@ -205,11 +205,15 @@ func (g generator) command() []string {
 		func() []string { return []string{"KEYS", g.pick("*", "s*", "?1", "[a-l]*", "[^s]?", "\\z0", "*[0-1]")} },
 		func() []string { return []string{"DBSIZE"} },
 		func() []string {
-			return join([]string{"EXPIRE", g.pick(s, l, z), g.pick("100", "200", "300", "-1", "x")}, g.maybe(g.pick("NX", "XX", "GT", "LT")))
+			return join([]string{"EXPIRE", g.pick(s, l, z), g.pick("100", "200", "300", "-1", "x")}, g.maybe(g.pick("NX", "XX")))
 		},
 		func() []string { return []string{"PERSIST", g.pick(s, l, z)} },
 		func() []string { return []string{"TTL", g.pick(s, l, z)} },
-		func() []string { return []string{"EXPIREAT", s, "99999999999"} },
+		// GT and LT compare with the current expiry. With times that count from
+		// now, a tie in one server could be a millisecond apart in the other.
+		func() []string {
+			return join([]string{"EXPIREAT", g.pick(s, l, z), g.pick("88888888888", "99999999999")}, g.maybe(g.pick("NX", "XX", "GT", "LT")))
+		},
 		func() []string { return []string{"EXPIRETIME", h} },
 		// Strings
 		func() []string {
