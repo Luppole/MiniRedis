@@ -23,6 +23,10 @@ var keyCommands = []command{
 	{"expireat", -3, write, expireCommand(1000, true)},
 	{"pexpireat", -3, write, expireCommand(1, true)},
 	{"persist", 2, write, persist},
+	{"ttl", 2, 0, ttlCommand(1000, false)},
+	{"pttl", 2, 0, ttlCommand(1, false)},
+	{"expiretime", 2, 0, ttlCommand(1000, true)},
+	{"pexpiretime", 2, 0, ttlCommand(1, true)},
 }
 
 func del(c *conn, args []string) {
@@ -212,4 +216,22 @@ func persist(c *conn, args []string) {
 		c.srv.touch(key)
 	}
 	c.w.Bool(removed)
+}
+
+func ttlCommand(unit int64, absolute bool) func(*conn, []string) {
+	return func(c *conn, args []string) {
+		if c.srv.db.get(args[1]) == nil {
+			c.w.Int(-2)
+			return
+		}
+		at, ok := c.srv.db.expires.Get(args[1])
+		switch {
+		case !ok:
+			c.w.Int(-1)
+		case absolute:
+			c.w.Int((at + unit/2) / unit)
+		default:
+			c.w.Int((at - c.srv.db.now + unit/2) / unit)
+		}
+	}
 }
