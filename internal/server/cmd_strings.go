@@ -14,6 +14,9 @@ var stringCommands = []command{
 	{"getset", 3, write, getSet},
 	{"getdel", 2, write, getDel},
 	{"getex", -2, write, getEx},
+	{"mget", -2, 0, mget},
+	{"mset", -3, write, mset},
+	{"msetnx", -3, write, msetNX},
 	{"strlen", 2, 0, strlen},
 }
 
@@ -204,6 +207,42 @@ func getEx(c *conn, args []string) {
 		c.srv.logInstead("PERSIST", key)
 	}
 	replyString(c, value, exists)
+}
+
+func mget(c *conn, args []string) {
+	c.w.Array(len(args) - 1)
+	for _, key := range args[1:] {
+		value, isString := c.srv.db.get(key).(string)
+		replyString(c, value, isString)
+	}
+}
+
+func mset(c *conn, args []string) {
+	if len(args)%2 == 0 {
+		c.w.Error("ERR wrong number of arguments for 'mset' command")
+		return
+	}
+	for i := 1; i < len(args); i += 2 {
+		c.srv.setValue(args[i], args[i+1])
+	}
+	c.w.Simple("OK")
+}
+
+func msetNX(c *conn, args []string) {
+	if len(args)%2 == 0 {
+		c.w.Error("ERR wrong number of arguments for 'msetnx' command")
+		return
+	}
+	for i := 1; i < len(args); i += 2 {
+		if c.srv.db.get(args[i]) != nil {
+			c.w.Int(0)
+			return
+		}
+	}
+	for i := 1; i < len(args); i += 2 {
+		c.srv.setValue(args[i], args[i+1])
+	}
+	c.w.Int(1)
 }
 
 func strlen(c *conn, args []string) {
