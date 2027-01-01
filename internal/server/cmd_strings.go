@@ -3,6 +3,8 @@ package server
 import (
 	"strconv"
 	"strings"
+
+	"github.com/Luppole/MiniRedis/internal/resp"
 )
 
 var stringCommands = []command{
@@ -17,7 +19,11 @@ var stringCommands = []command{
 	{"mget", -2, 0, mget},
 	{"mset", -3, write, mset},
 	{"msetnx", -3, write, msetNX},
+	{"append", 3, write, appendString},
 	{"strlen", 2, 0, strlen},
+	{"getrange", 4, 0, getRange},
+	{"substr", 4, 0, getRange},
+	{"setrange", 4, write, setRange},
 }
 
 // setValue replaces a key of any type with a string that does not expire.
@@ -245,8 +251,80 @@ func msetNX(c *conn, args []string) {
 	c.w.Int(1)
 }
 
+func appendString(c *conn, args []string) {
+	value, _, ok := lookupString(c, args[1])
+	if !ok {
+		return
+	}
+	if len(value)+len(args[2]) > resp.DefaultMaxBulk {
+		c.w.Error(errTooLong)
+		return
+	}
+	value += args[2]
+	c.srv.db.set(args[1], value)
+	c.srv.touch(args[1])
+	c.w.Int(int64(len(value)))
+}
+
 func strlen(c *conn, args []string) {
 	if value, _, ok := lookupString(c, args[1]); ok {
 		c.w.Int(int64(len(value)))
 	}
+}
+
+func getRange(c *conn, args []string) {
+	start, ok := intArg(c, args[2])
+	if !ok {
+		return
+	}
+	stop, ok := intArg(c, args[3])
+	if !ok {
+		return
+	}
+	value, _, ok := lookupString(c, args[1])
+	if !ok {
+		return
+	}
+	// Unlike in the ranges of lists, a stop before the start of the string means
+	// its first byte.
+	if n := int64(len(value)); start >= 0 || stop >= 0 || start <= stop {
+		if stop < 0 {
+			stop = max(stop+n, 0)
+		}
+		from, to := span(start, stop, len(value))
+		c.w.Bulk(value[from:to])
+		return
+	}
+	c.w.Bulk("")
+}
+
+func setRange(c *conn, args []string) {
+	offset, ok := intArg(c, args[2])
+	if !ok {
+		return
+	}
+	if offset < 0 {
+		c.w.Error("ERR offset is out of range")
+		return
+	}
+	value, _, ok := lookupString(c, args[1])
+	if !ok {
+		return
+	}
+	patch := args[3]
+	if patch == "" {
+		c.w.Int(int64(len(value)))
+		return
+	}
+	if offset > resp.DefaultMaxBulk-int64(len(patch)) {
+		c.w.Error(errTooLong)
+		return
+	}
+	end := int(offset) + len(patch)
+	data := make([]byte, max(len(value), end))
+	copy(data, value)
+	copy(data[offset:], patch)
+	c.srv.db.set(args[1], string(data))
+	c.srv.touch(args[1])
+	c.w.Int(int64(len(data)))
 }
