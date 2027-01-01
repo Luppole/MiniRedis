@@ -4,19 +4,7 @@
 
 An in-memory database that speaks the Redis protocol, written from scratch in Go with no dependencies. Existing Redis clients connect to it without changes.
 
-```console
-$ go run ./cmd/miniredis &
-$ redis-cli
-127.0.0.1:6379> ZADD langs 2009 Go 1972 C 2015 Rust
-(integer) 3
-127.0.0.1:6379> ZRANGE langs 0 -1 WITHSCORES
-1) "C"
-2) "1972"
-3) "Go"
-4) "2009"
-5) "Rust"
-6) "2015"
-```
+![A recorded terminal session: redis-cli stores a sorted set in MiniRedis, a value survives kill -9, and redis-benchmark measures the speed](docs/demo.webp)
 
 - **More than 130 commands** for strings, lists, hashes, sets and sorted sets, with expiry, transactions, pub/sub and blocking queues.
 - **Tested against the real thing.** Random commands go to MiniRedis and to a Redis server, and every reply has to match. It passes with Redis 7.0 and 8.0.
@@ -25,7 +13,7 @@ $ redis-cli
 
 ## Run it
 
-You need Go 1.27 or later.
+Download the program for Linux, macOS or Windows from the [latest release](https://github.com/Luppole/MiniRedis/releases/latest), or install it with Go 1.27 or later:
 
 ```sh
 go install github.com/Luppole/MiniRedis/cmd/miniredis@latest
