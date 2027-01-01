@@ -1,0 +1,75 @@
+package resp
+
+import (
+	"errors"
+	"io"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/iotest"
+)
+
+func TestReadCommand(t *testing.T) {
+	big := strings.Repeat("x", 3*readBufferSize)
+	tests := []struct {
+		name, input string
+		want        []string
+	}{
+		{"array", "*2\r\n$3\r\nGET\r\n$1\r\na\r\n", []string{"GET", "a"}},
+		{"binary", "*1\r\n$4\r\n\r\n\x00\xff\r\n", []string{"\r\n\x00\xff"}},
+		{"empty string", "*1\r\n$0\r\n\r\n", []string{""}},
+		{"larger than the buffer", "*1\r\n$49152\r\n" + big + "\r\n", []string{big}},
+		{"empty array", "*0\r\n", nil},
+		{"blank line", "\r\n", nil},
+		{"inline", "SET  a b\r\n", []string{"SET", "a", "b"}},
+		{"inline with quotes", `SET "a b" 'it\'s' "\n"` + "\n", []string{"SET", "a b", "it's", "\n"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// One byte at a time, to hit every place where input can be cut.
+			r := NewReader(iotest.OneByteReader(strings.NewReader(test.input)))
+			got, err := r.ReadCommand()
+			if err != nil || !reflect.DeepEqual(got, test.want) {
+				t.Errorf("got %q, %v, want %q", got, err, test.want)
+			}
+			if r.Consumed() != int64(len(test.input)) {
+				t.Errorf("consumed %d of %d bytes", r.Consumed(), len(test.input))
+			}
+			if _, err := r.ReadCommand(); err != io.EOF {
+				t.Errorf("got error %v at the end, want EOF", err)
+			}
+		})
+	}
+}
+
+func TestReadCommandErrors(t *testing.T) {
+	for _, input := range []string{
+		"*x\r\n",
+		"*99999999\r\n",
+		"*1\r\n:1\r\n",
+		"*1\r\n\r\n",
+		"*1\r\n$-1\r\n",
+		"*1\r\n$999999999999\r\n",
+		"*1\r\n$1\r\nabc\r\n",
+		"SET \"a\r\n",
+		strings.Repeat("x", 2*readBufferSize),
+	} {
+		_, err := NewReader(strings.NewReader(input)).ReadCommand()
+		var protocol ProtocolError
+		if !errors.As(err, &protocol) {
+			t.Errorf("%.30q: got %v, want a ProtocolError", input, err)
+		}
+	}
+}
+
+// A command that is cut off anywhere must not look like a clean end, because
+// that is how a damaged log is recognized.
+func TestReadCommandCutOff(t *testing.T) {
+	const input = "*2\r\n$3\r\nGET\r\n$1\r\na\r\n"
+	for n := 1; n < len(input); n++ {
+		_, err := NewReader(strings.NewReader(input[:n])).ReadCommand()
+		if err != io.ErrUnexpectedEOF {
+			t.Errorf("after %d bytes: got %v", n, err)
+		}
+	}
+}
