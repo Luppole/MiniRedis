@@ -24,6 +24,9 @@ var zsetCommands = []command{
 	{"zrevrangebyscore", -4, 0, zrangeByCommand("byscore", true)},
 	{"zrangebylex", -4, 0, zrangeByCommand("bylex", false)},
 	{"zrevrangebylex", -4, 0, zrangeByCommand("bylex", true)},
+	{"zremrangebyrank", 4, write, zremRangeByRank},
+	{"zremrangebyscore", 4, write, zremRangeCommand(scoreInterval, errScoreRange)},
+	{"zremrangebylex", 4, write, zremRangeCommand(lexInterval, errLexRange)},
 }
 
 // zsetFor returns the sorted set at a key and creates it if necessary. The
@@ -415,6 +418,46 @@ func (q *zrangeQuery) reply(c *conn, z *zset, from, to int) {
 			node = node.Prev()
 		} else {
 			node = node.Next()
+		}
+	}
+}
+
+// removeRanks removes the members in a range of ranks and returns how many.
+func (s *Server) removeRanks(key string, z *zset, from, to int) int {
+	if from == to {
+		return 0
+	}
+	node := z.order.At(from)
+	for range to - from {
+		next := node.Next()
+		z.remove(node.Member)
+		node = next
+	}
+	s.shrunk(key, z.size())
+	return to - from
+}
+
+func zremRangeByRank(c *conn, args []string) {
+	start, stop, ok := rangeArgs(c, args[2:])
+	if !ok {
+		return
+	}
+	if z, ok := lookup[*zset](c, args[1]); ok {
+		from, to := span(start, stop, z.size())
+		c.w.Int(int64(c.srv.removeRanks(args[1], z, from, to)))
+	}
+}
+
+func zremRangeCommand(parse parseInterval, problem string) func(*conn, []string) {
+	return func(c *conn, args []string) {
+		in, ok := parse(args[2], args[3])
+		if !ok {
+			c.w.Error(problem)
+			return
+		}
+		if z, ok := lookup[*zset](c, args[1]); ok {
+			from, to := z.ranks(in)
+			c.w.Int(int64(c.srv.removeRanks(args[1], z, from, to)))
 		}
 	}
 }
