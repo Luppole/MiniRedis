@@ -40,6 +40,7 @@ var commands = make(map[string]*command)
 func init() {
 	for _, group := range [][]command{
 		connectionCommands,
+		serverCommands,
 		stringCommands,
 	} {
 		for _, cmd := range group {
