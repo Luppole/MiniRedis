@@ -8,6 +8,12 @@ import (
 var stringCommands = []command{
 	{"get", 2, 0, get},
 	{"set", -3, write, setString},
+	{"setnx", 3, write, setNX},
+	{"setex", 4, write, setWithExpiry(1000)},
+	{"psetex", 4, write, setWithExpiry(1)},
+	{"getset", 3, write, getSet},
+	{"getdel", 2, write, getDel},
+	{"getex", -2, write, getEx},
 	{"strlen", 2, 0, strlen},
 }
 
@@ -121,6 +127,83 @@ func setString(c *conn, args []string) {
 	} else {
 		c.w.Simple("OK")
 	}
+}
+
+func setNX(c *conn, args []string) {
+	missing := c.srv.db.get(args[1]) == nil
+	if missing {
+		c.srv.setValue(args[1], args[2])
+	}
+	c.w.Bool(missing)
+}
+
+func setWithExpiry(unit int64) func(*conn, []string) {
+	return func(c *conn, args []string) {
+		n, ok := intArg(c, args[2])
+		if !ok {
+			return
+		}
+		at, ok := c.expiryTime(n, unit, false)
+		if n <= 0 || !ok {
+			c.w.Error("ERR invalid expire time in '" + strings.ToLower(args[0]) + "' command")
+			return
+		}
+		c.srv.setValue(args[1], args[3])
+		c.srv.db.expires.Set(args[1], at)
+		c.srv.logInstead("SET", args[1], args[3], "PXAT", strconv.FormatInt(at, 10))
+		c.w.Simple("OK")
+	}
+}
+
+func getSet(c *conn, args []string) {
+	if old, exists, ok := lookupString(c, args[1]); ok {
+		c.srv.setValue(args[1], args[2])
+		replyString(c, old, exists)
+	}
+}
+
+func getDel(c *conn, args []string) {
+	value, exists, ok := lookupString(c, args[1])
+	if !ok {
+		return
+	}
+	if exists {
+		c.srv.db.delete(args[1])
+		c.srv.touch(args[1])
+	}
+	replyString(c, value, exists)
+}
+
+func getEx(c *conn, args []string) {
+	key := args[1]
+	var at int64
+	option := ""
+	if len(args) > 2 {
+		option = strings.ToLower(args[2])
+	}
+	switch {
+	case len(args) == 2:
+	case len(args) == 3 && option == "persist":
+	case len(args) == 4 && (option == "ex" || option == "px" || option == "exat" || option == "pxat"):
+		var ok bool
+		if at, ok = c.parseExpiry("getex", option, args[3]); !ok {
+			return
+		}
+	default:
+		c.w.Error(errSyntax)
+		return
+	}
+	value, exists, ok := lookupString(c, key)
+	if !ok {
+		return
+	}
+	if exists && at != 0 {
+		c.srv.setExpiry(key, at)
+	} else if exists && option == "persist" && c.srv.db.expires.Delete(key) {
+		c.srv.touch(key)
+		c.srv.logInstead("PERSIST", key)
+	}
+	replyString(c, value, exists)
 }
 
 func strlen(c *conn, args []string) {
