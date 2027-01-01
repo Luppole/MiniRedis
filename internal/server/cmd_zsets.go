@@ -29,6 +29,8 @@ var zsetCommands = []command{
 	{"zremrangebylex", 4, write, zremRangeCommand(lexInterval, errLexRange)},
 	{"zpopmin", -2, write, zpopCommand(false)},
 	{"zpopmax", -2, write, zpopCommand(true)},
+	{"zunionstore", -4, write, zcombineStore},
+	{"zinterstore", -4, write, zcombineStore},
 }
 
 // zsetFor returns the sorted set at a key and creates it if necessary. The
@@ -498,4 +500,98 @@ func zpopCommand(highest bool) func(*conn, []string) {
 		}
 		c.srv.removeRanks(args[1], z, from, to)
 	}
+}
+
+// zcombineStore implements ZUNIONSTORE and ZINTERSTORE. Plain sets can take
+// part too, with a score of 1 for every member.
+func zcombineStore(c *conn, args []string) {
+	command := strings.ToLower(args[0])
+	keys, options, ok := numberedKeys(c, args[2:], command)
+	if !ok {
+		return
+	}
+	inputs := make([]map[string]float64, len(keys))
+	for i, key := range keys {
+		inputs[i] = make(map[string]float64)
+		switch v := c.srv.db.get(key).(type) {
+		case nil:
+		case *zset:
+			for member, score := range v.scores.All() {
+				inputs[i][member] = score
+			}
+		case *set:
+			for member := range v.All() {
+				inputs[i][member] = 1
+			}
+		default:
+			c.w.Error(errWrongType)
+			return
+		}
+	}
+
+	weights := make([]float64, len(keys))
+	for i := range weights {
+		weights[i] = 1
+	}
+	aggregate := "sum"
+	for len(options) > 0 {
+		switch option := strings.ToLower(options[0]); {
+		case option == "weights" && len(options) > len(keys):
+			for i := range weights {
+				if weights[i], ok = parseFloat(options[i+1]); !ok {
+					c.w.Error("ERR weight value is not a float")
+					return
+				}
+			}
+			options = options[len(keys)+1:]
+		case option == "aggregate" && len(options) > 1:
+			aggregate = strings.ToLower(options[1])
+			if aggregate != "sum" && aggregate != "min" && aggregate != "max" {
+				c.w.Error(errSyntax)
+				return
+			}
+			options = options[2:]
+		default:
+			c.w.Error(errSyntax)
+			return
+		}
+	}
+
+	totals := make(map[string]float64)
+	seen := make(map[string]int)
+	for i, input := range inputs {
+		for member, score := range input {
+			score = zeroIfNaN(score * weights[i])
+			if seen[member]++; seen[member] > 1 {
+				score = combineScores(aggregate, totals[member], score)
+			}
+			totals[member] = score
+		}
+	}
+	result := newZset()
+	for member, score := range totals {
+		if command == "zunionstore" || seen[member] == len(keys) {
+			result.set(member, score)
+		}
+	}
+	storeCollection(c, args[1], result, result.size())
+}
+
+func combineScores(aggregate string, a, b float64) float64 {
+	switch aggregate {
+	case "min":
+		return min(a, b)
+	case "max":
+		return max(a, b)
+	}
+	return zeroIfNaN(a + b)
+}
+
+// zeroIfNaN replaces undefined results such as 0 times infinity, which could
+// not be sorted.
+func zeroIfNaN(f float64) float64 {
+	if math.IsNaN(f) {
+		return 0
+	}
+	return f
 }
