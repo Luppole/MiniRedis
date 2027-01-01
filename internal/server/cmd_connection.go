@@ -7,14 +7,14 @@ import (
 )
 
 var connectionCommands = []command{
-	{"ping", -1, 0, ping},
+	{"ping", -1, whileSubscribed, ping},
 	{"echo", 2, 0, func(c *conn, args []string) { c.w.Bulk(args[1]) }},
 	{"auth", -2, beforeAuth, auth},
 	{"hello", -1, beforeAuth, hello},
 	{"select", 2, 0, selectDB},
 	{"client", -2, 0, client},
-	{"reset", 1, beforeAuth | controlsMulti, reset},
-	{"quit", -1, beforeAuth | controlsMulti, quit},
+	{"reset", 1, beforeAuth | whileSubscribed | controlsMulti, reset},
+	{"quit", -1, beforeAuth | whileSubscribed | controlsMulti, quit},
 }
 
 func ping(c *conn, args []string) {
@@ -24,6 +24,9 @@ func ping(c *conn, args []string) {
 	}
 	message := strings.Join(args[1:], "")
 	switch {
+	case c.subscriptions() > 0 && !c.w.RESP3:
+		// The client expects every reply to look like a message now.
+		c.w.Bulks([]string{"pong", message})
 	case len(args) == 2:
 		c.w.Bulk(message)
 	default:
@@ -164,9 +167,9 @@ func client(c *conn, args []string) {
 	case sub == "list" && len(args) == 2:
 		var b strings.Builder
 		for other := range c.srv.conns {
-			fmt.Fprintf(&b, "id=%d addr=%s name=%s multi=%d resp=%d\n",
+			fmt.Fprintf(&b, "id=%d addr=%s name=%s sub=%d psub=%d multi=%d resp=%d\n",
 				other.id, other.net.RemoteAddr(), other.name,
-				other.multi.length(), other.protocol())
+				len(other.channels), len(other.patterns), other.multi.length(), other.protocol())
 		}
 		c.w.Bulk(b.String())
 	default:
@@ -190,6 +193,7 @@ func (c *conn) setName(name string) bool {
 // reset returns the connection to the state of a new one.
 func reset(c *conn, _ []string) {
 	c.srv.unwatch(c)
+	c.srv.unsubscribeAll(c)
 	c.multi = multiState{}
 	c.name = ""
 	c.authenticated = c.srv.cfg.Password == ""
