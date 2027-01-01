@@ -11,6 +11,7 @@ var keyCommands = []command{
 	{"touch", -2, 0, exists},
 	{"type", 2, 0, func(c *conn, args []string) { c.w.Simple(typeName(c.srv.db.get(args[1]))) }},
 	{"keys", 2, 0, keys},
+	{"scan", -2, 0, scan},
 	{"randomkey", 1, 0, randomKey},
 }
 
@@ -44,6 +45,29 @@ func keys(c *conn, args []string) {
 		}
 	}
 	c.w.Bulks(found)
+}
+
+func scan(c *conn, args []string) {
+	options, ok := parseScan(c, args[1], args[2:])
+	if !ok {
+		return
+	}
+	var visited []string
+	next := c.srv.db.values.Scan(options.cursor, options.count, func(key string, _ any) {
+		visited = append(visited, key)
+	})
+	// Looking at a key can remove it, so that has to wait until the scan is over.
+	var found []string
+	for _, key := range visited {
+		if !glob.Match(options.pattern, key) {
+			continue
+		}
+		value := c.srv.db.get(key)
+		if value != nil && (options.typeName == "" || options.typeName == typeName(value)) {
+			found = append(found, key)
+		}
+	}
+	replyScan(c, next, found)
 }
 
 func randomKey(c *conn, _ []string) {
