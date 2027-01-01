@@ -125,12 +125,15 @@ func TestMaxClients(t *testing.T) {
 
 func TestClose(t *testing.T) {
 	s, addr := start(t, Config{})
-	idle := dial(t, addr)
+	idle, blocked := dial(t, addr), dial(t, addr)
 	idle.expect("PING", "PONG")
+	blocked.send("BLPOP", "a", "0")
 	if err := s.Close(); err != nil {
 		t.Error(err)
 	}
-	idle.expectClosed()
+	for _, c := range []*testClient{idle, blocked} {
+		c.expectClosed()
+	}
 	if _, err := net.Dial("tcp", addr); err == nil {
 		t.Error("the port is still open")
 	}
