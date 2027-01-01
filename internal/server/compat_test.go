@@ -128,12 +128,26 @@ func (g generator) int() string {
 	return strconv.Itoa(g.IntN(14) - 5)
 }
 
+// small is for arguments where versions of Redis disagree about huge numbers.
+// For example, Redis 8 cuts the index of LSET to 32 bits, so that LSET with
+// -9223372036854775808 changes the first element.
+func (g generator) small() string {
+	if g.IntN(40) == 0 {
+		return g.pick("x", "", "+1", "007", "1.5")
+	}
+	return strconv.Itoa(g.IntN(14) - 5)
+}
+
 func (g generator) score() string {
 	if g.IntN(20) == 0 {
 		return g.pick("inf", "-inf", "+inf", "nan", "x")
 	}
 	return strconv.FormatFloat(float64(g.IntN(20)-6)/2, 'f', -1, 64)
 }
+
+// weight is never zero. Zero times an infinite score is undefined, and what
+// ZINTERSTORE of Redis makes of it depends on which input is the smallest.
+func (g generator) weight() string { return g.pick("1", "2", "0.5", "-1.5", "nan", "x") }
 
 func (g generator) scoreBound() string { return g.pick("", "", "(") + g.score() }
 
@@ -223,9 +237,9 @@ func (g generator) command() []string {
 		func() []string { return []string{"LRANGE", l, n, g.int()} },
 		func() []string { return []string{"LLEN", l} },
 		func() []string { return []string{"LINDEX", l, n} },
-		func() []string { return []string{"LSET", l, n, m} },
+		func() []string { return []string{"LSET", l, g.small(), m} },
 		func() []string { return []string{"LINSERT", l, g.pick("BEFORE", "AFTER", "x"), m, g.member()} },
-		func() []string { return []string{"LREM", l, n, m} },
+		func() []string { return []string{"LREM", l, g.small(), m} },
 		func() []string { return []string{"LTRIM", l, n, g.int()} },
 		func() []string {
 			return []string{"LMOVE", l, g.key("l"), g.pick("LEFT", "RIGHT"), g.pick("LEFT", "RIGHT")}
@@ -283,7 +297,7 @@ func (g generator) command() []string {
 		func() []string { return join([]string{g.pick("ZPOPMIN", "ZPOPMAX"), z}, g.maybe(n)) },
 		func() []string {
 			return join([]string{g.pick("ZUNIONSTORE", "ZINTERSTORE"), z, "2", g.key("z"), g.pick(t, g.key("z"))},
-				g.maybe("WEIGHTS", g.score(), "2"), g.maybe("AGGREGATE", g.pick("SUM", "MIN", "MAX", "x")))
+				g.maybe("WEIGHTS", g.weight(), "2"), g.maybe("AGGREGATE", g.pick("SUM", "MIN", "MAX", "x")))
 		},
 		// Members are only sorted alphabetically if their scores are equal, so
 		// these use keys of their own.
