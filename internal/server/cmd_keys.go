@@ -172,6 +172,12 @@ func clone(value any) any {
 		return cloneDict(v)
 	case *set:
 		return cloneDict(v)
+	case *zset:
+		z := newZset()
+		for member, score := range v.scores.All() {
+			z.set(member, score)
+		}
+		return z
 	}
 	return value // strings cannot be modified
 }
