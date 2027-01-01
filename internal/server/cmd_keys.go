@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/Luppole/MiniRedis/internal/deque"
+	"github.com/Luppole/MiniRedis/internal/dict"
 	"github.com/Luppole/MiniRedis/internal/glob"
 )
 
@@ -167,8 +168,18 @@ func clone(value any) any {
 			l.PushBack(v.At(i))
 		}
 		return l
+	case *hash:
+		return cloneDict(v)
 	}
 	return value // strings cannot be modified
+}
+
+func cloneDict[V any](d *dict.Dict[V]) *dict.Dict[V] {
+	copied := dict.New[V]()
+	for key, value := range d.All() {
+		copied.Set(key, value)
+	}
+	return copied
 }
 
 func expireCommand(unit int64, absolute bool) func(*conn, []string) {

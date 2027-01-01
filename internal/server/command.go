@@ -44,6 +44,7 @@ func init() {
 		keyCommands,
 		stringCommands,
 		listCommands,
+		hashCommands,
 	} {
 		for _, cmd := range group {
 			commands[cmd.name] = &cmd

@@ -9,10 +9,11 @@ import (
 	"github.com/Luppole/MiniRedis/internal/dict"
 )
 
-// A value is one of string or *list. Collections are never
+// A value is one of string, *list or *hash. Collections are never
 // empty: removing the last element removes the key.
 type (
 	list = deque.Deque[string]
+	hash = dict.Dict[string]
 )
 
 // keyspace maps keys to values and knows when they expire. Times are in
@@ -95,13 +96,15 @@ func typeName(value any) string {
 		return "string"
 	case *list:
 		return "list"
+	case *hash:
+		return "hash"
 	}
 	panic("unknown type of value")
 }
 
 // lookup returns the collection stored at a key, or nil if there is none. If
 // the key holds something else, it replies with an error and ok is false.
-func lookup[T *list](c *conn, key string) (value T, ok bool) {
+func lookup[T *list | *hash](c *conn, key string) (value T, ok bool) {
 	switch v := c.srv.db.get(key).(type) {
 	case nil:
 		return nil, true
