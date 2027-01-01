@@ -1,6 +1,7 @@
 package server
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -24,6 +25,10 @@ var stringCommands = []command{
 	{"getrange", 4, 0, getRange},
 	{"substr", 4, 0, getRange},
 	{"setrange", 4, write, setRange},
+	{"incr", 2, write, func(c *conn, args []string) { increment(c, args[1], 1) }},
+	{"decr", 2, write, func(c *conn, args []string) { increment(c, args[1], -1) }},
+	{"incrby", 3, write, incrBy},
+	{"decrby", 3, write, decrBy},
 }
 
 // setValue replaces a key of any type with a string that does not expire.
@@ -327,4 +332,42 @@ func setRange(c *conn, args []string) {
 	c.srv.db.set(args[1], string(data))
 	c.srv.touch(args[1])
 	c.w.Int(int64(len(data)))
+}
+
+func incrBy(c *conn, args []string) {
+	if n, ok := intArg(c, args[2]); ok {
+		increment(c, args[1], n)
+	}
+}
+
+func decrBy(c *conn, args []string) {
+	n, ok := intArg(c, args[2])
+	if !ok {
+		return
+	}
+	if n == math.MinInt64 {
+		c.w.Error("ERR decrement would overflow")
+		return
+	}
+	increment(c, args[1], -n)
+}
+
+func increment(c *conn, key string, by int64) {
+	value, exists, ok := lookupString(c, key)
+	if !ok {
+		return
+	}
+	n := int64(0)
+	if exists {
+		if n, ok = intArg(c, value); !ok {
+			return
+		}
+	}
+	if n, ok = addInt(n, by); !ok {
+		c.w.Error(errOverflow)
+		return
+	}
+	c.srv.db.set(key, strconv.FormatInt(n, 10))
+	c.srv.touch(key)
+	c.w.Int(n)
 }
