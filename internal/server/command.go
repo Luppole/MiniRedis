@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -20,7 +21,8 @@ type command struct {
 type flags uint
 
 const (
-	beforeAuth flags = 1 << iota // allowed without a password
+	write      flags = 1 << iota // can change the data
+	beforeAuth                   // allowed without a password
 )
 
 func (cmd *command) has(f flags) bool { return cmd.flags&f != 0 }
@@ -38,6 +40,7 @@ var commands = make(map[string]*command)
 func init() {
 	for _, group := range [][]command{
 		connectionCommands,
+		stringCommands,
 	} {
 		for _, cmd := range group {
 			commands[cmd.name] = &cmd
@@ -56,9 +59,14 @@ func lookupCommand(name string) *command {
 }
 
 const (
+	errWrongType  = "WRONGTYPE Operation against a key holding the wrong kind of value"
 	errNoAuth     = "NOAUTH Authentication required."
 	errSyntax     = "ERR syntax error"
 	errNotInteger = "ERR value is not an integer or out of range"
+	errNotFloat   = "ERR value is not a valid float"
+	errOverflow   = "ERR increment or decrement would overflow"
+	errNaN        = "ERR increment would produce NaN or Infinity"
+	errTooLong    = "ERR string exceeds maximum allowed size (proto-max-bulk-len)"
 )
 
 func unknownCommand(args []string) string {
@@ -99,6 +107,11 @@ func parseInt(s string) (int64, bool) {
 	return n, err == nil
 }
 
+func parseFloat(s string) (float64, bool) {
+	f, err := strconv.ParseFloat(s, 64)
+	return f, err == nil && !math.IsNaN(f)
+}
+
 // intArg parses an integer argument and replies with an error if it is not one.
 func intArg(c *conn, s string) (int64, bool) {
 	n, ok := parseInt(s)
@@ -106,4 +119,36 @@ func intArg(c *conn, s string) (int64, bool) {
 		c.w.Error(errNotInteger)
 	}
 	return n, ok
+}
+
+// floatArg is intArg for floating point numbers.
+func floatArg(c *conn, s string) (float64, bool) {
+	f, ok := parseFloat(s)
+	if !ok {
+		c.w.Error(errNotFloat)
+	}
+	return f, ok
+}
+
+// addInt adds two integers and reports whether the result fits.
+func addInt(a, b int64) (int64, bool) {
+	sum := a + b
+	return sum, (sum > a) == (b > 0)
+}
+
+// span converts a start and a stop that may be negative, which count from the
+// end, to the half-open range [from, to) of a sequence with n elements.
+func span(start, stop int64, n int) (from, to int) {
+	size := int64(n)
+	if start < 0 {
+		start = max(start+size, 0)
+	}
+	if stop < 0 {
+		stop += size
+	}
+	stop = min(stop, size-1)
+	if start > stop {
+		return 0, 0
+	}
+	return int(start), int(stop) + 1
 }

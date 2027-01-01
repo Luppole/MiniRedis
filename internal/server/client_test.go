@@ -180,3 +180,11 @@ func connect(t testing.TB) *testClient {
 }
 
 func equal(got, want any) bool { return reflect.DeepEqual(got, want) }
+
+// array makes the expected reply of a command that returns several values.
+func array(items ...any) []any {
+	if items == nil {
+		return []any{}
+	}
+	return items
+}

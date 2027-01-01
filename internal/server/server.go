@@ -32,17 +32,27 @@ type Config struct {
 // The commands themselves run one at a time, under mu. That gives the same
 // guarantee as the single thread of Redis: every command is atomic.
 type Server struct {
-	cfg Config
-	log *slog.Logger
+	cfg     Config
+	log     *slog.Logger
+	started time.Time
 
 	wg   sync.WaitGroup // clients and background work
 	stop chan struct{}
 
 	mu       sync.Mutex // guards everything below
+	db       *keyspace
 	listener net.Listener
 	closed   bool
 	conns    map[*conn]struct{}
 	nextID   int64
+
+	// The state of the command that is running.
+	changed   bool       // it modified something
+	propagate [][]string // what to log instead of the command itself
+
+	stats struct {
+		connections, commands, expired, hits, misses int64
+	}
 }
 
 // New creates a Server with an empty database.
@@ -51,11 +61,14 @@ func New(cfg Config) (*Server, error) {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 	s := &Server{
-		cfg:   cfg,
-		log:   cfg.Logger,
-		stop:  make(chan struct{}),
-		conns: make(map[*conn]struct{}),
+		cfg:     cfg,
+		log:     cfg.Logger,
+		started: time.Now(),
+		stop:    make(chan struct{}),
+		conns:   make(map[*conn]struct{}),
 	}
+	s.db = newKeyspace(s.keyExpired)
+	s.wg.Go(s.background)
 	return s, nil
 }
 
@@ -105,6 +118,7 @@ func (s *Server) accept(nc net.Conn) {
 		return
 	}
 	s.nextID++
+	s.stats.connections++
 	c := newConn(s, nc, s.nextID)
 	s.conns[c] = struct{}{}
 	s.wg.Go(c.serve)
@@ -156,12 +170,14 @@ func ListenAndServe(ctx context.Context, addr string, cfg Config) error {
 
 // dispatch checks a command from a client and runs it. The caller holds mu.
 func (s *Server) dispatch(c *conn, args []string) {
+	s.stats.commands++
 	cmd, problem := s.check(c, args)
 	if problem != "" {
 		c.w.Error(problem)
 		return
 	}
-	cmd.run(c, args)
+	s.db.updateClock()
+	s.call(c, cmd, args)
 }
 
 // check finds a command and returns the reason it cannot run, if there is one.
@@ -180,4 +196,65 @@ func (s *Server) check(c *conn, args []string) (cmd *command, problem string) {
 		return nil, errNoAuth
 	}
 	return cmd, ""
+}
+
+// call runs one command and logs its effect. The caller holds mu.
+func (s *Server) call(c *conn, cmd *command, args []string) {
+	s.changed = false
+	s.propagate = nil
+	cmd.run(c, args)
+	switch {
+	case s.propagate != nil:
+		for _, args := range s.propagate {
+			s.logCommand(args...)
+		}
+	case s.changed:
+		s.logCommand(args...)
+	}
+}
+
+// touch records that the running command changed a key.
+func (s *Server) touch(_ string) {
+	s.changed = true
+}
+
+// logInstead replaces what is logged for the running command. Commands use it
+// if running them again would not have the same result, because they depend on
+// the time or on chance. It can be called more than once.
+func (s *Server) logInstead(args ...string) {
+	s.propagate = append(s.propagate, args)
+}
+
+func (s *Server) logCommand(args ...string) {
+	_ = args // TODO: write it to a file
+}
+
+// keyExpired runs after an expired key was removed. The removal is logged, so
+// that loading the log does not depend on the time at which that happens.
+func (s *Server) keyExpired(key string) {
+	s.stats.expired++
+	changed := s.changed
+	s.touch(key)
+	s.changed = changed // the running command did not do this
+	s.logCommand("DEL", key)
+}
+
+// background expires keys that nobody asks for.
+func (s *Server) background() {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case <-ticker.C:
+		}
+		// Expire in short rounds, letting clients in between them.
+		for more := true; more; {
+			s.mu.Lock()
+			s.db.updateClock()
+			more = s.db.expireSome()
+			s.mu.Unlock()
+		}
+	}
 }
